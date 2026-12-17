@@ -121,4 +121,22 @@ export const api = {
   ) => request<any>(`/devices/${deviceId}/files`, { method: "POST", body: JSON.stringify(body) }),
   syncClipboard: (deviceId: string, text: string) =>
     request<any>(`/devices/${deviceId}/clipboard`, { method: "POST", body: JSON.stringify({ text }) }),
+  applyEnv: (
+    deviceId: string,
+    body: {
+      gps?: { lat: number; lon: number };
+      networkSpeed?: "full" | "lte" | "umts" | "edge" | "gsm";
+      batteryLevel?: number;
+      batteryCharging?: boolean;
+      orientation?: "portrait" | "landscape";
+    },
+  ) => request<any>(`/devices/${deviceId}/env`, { method: "POST", body: JSON.stringify(body) }),
+  batchInstallApk: (deviceIds: string[], fileName: string, dataBase64: string) =>
+    request<{ requestId: string; results: Array<{ deviceId: string; name: string; ok: boolean; message: string }> }>(
+      "/devices/batch-apk",
+      {
+        method: "POST",
+        body: JSON.stringify({ deviceIds, fileName, dataBase64 }),
+      },
+    ),
 };

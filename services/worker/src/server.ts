@@ -78,7 +78,7 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
 
   async function captureFramePng(serial: string): Promise<Buffer> {
     const cached = frameCache.get(serial);
-    if (cached && Date.now() - cached.at < 250) return cached.png;
+    if (cached && Date.now() - cached.at < 140) return cached.png;
     const inflight = frameInflight.get(serial);
     if (inflight) return inflight;
 
@@ -106,7 +106,7 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     return task;
   }
 
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 160 * 1024 * 1024 });
 
   app.addHook("onRequest", async (req, reply) => {
     if (req.url === "/internal/health") return;
@@ -380,6 +380,78 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
       5000,
     );
     return { ok: true, syncedBytes: Buffer.byteLength(body.text, "utf8") };
+  });
+
+  // --- MÔ PHỎNG MÔI TRƯỜNG CHUẨN ANDROID SDK (GPS, MẠNG, PIN, XOAY MÀN HÌNH) ---
+  app.post("/internal/env/apply", async (req) => {
+    const body = req.body as {
+      serial: string;
+      gps?: { lat: number; lon: number };
+      networkSpeed?: "full" | "lte" | "umts" | "edge" | "gsm";
+      batteryLevel?: number;
+      batteryCharging?: boolean;
+      orientation?: "portrait" | "landscape";
+    };
+    const adbBin = await resolveAdbBin();
+    const applied: string[] = [];
+
+    if (body.gps && Number.isFinite(body.gps.lat) && Number.isFinite(body.gps.lon)) {
+      // Android Emulator `emu geo fix <longitude> <latitude>`
+      await execSafe(adbBin, ["-s", body.serial, "emu", "geo", "fix", String(body.gps.lon), String(body.gps.lat)], 5000);
+      applied.push(`gps(${body.gps.lat},${body.gps.lon})`);
+    }
+    if (body.networkSpeed) {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "network", "speed", body.networkSpeed], 5000);
+      applied.push(`net(${body.networkSpeed})`);
+    }
+    if (typeof body.batteryLevel === "number") {
+      const clamped = Math.max(1, Math.min(100, Math.round(body.batteryLevel)));
+      await execSafe(adbBin, ["-s", body.serial, "emu", "power", "capacity", String(clamped)], 5000);
+      applied.push(`battery(${clamped}%)`);
+    }
+    if (typeof body.batteryCharging === "boolean") {
+      await execSafe(
+        adbBin,
+        ["-s", body.serial, "emu", "power", "status", body.batteryCharging ? "charging" : "discharging"],
+        5000,
+      );
+      applied.push(body.batteryCharging ? "charging" : "discharging");
+    }
+    if (body.orientation) {
+      await execSafe(adbBin, ["-s", body.serial, "shell", "settings", "put", "system", "accelerometer_rotation", "0"], 5000);
+      await execSafe(
+        adbBin,
+        ["-s", body.serial, "shell", "settings", "put", "system", "user_rotation", body.orientation === "landscape" ? "1" : "0"],
+        5000,
+      );
+      applied.push(`orientation(${body.orientation})`);
+    }
+
+    // Xóa cache khung hình để màn hình cập nhật ngay
+    frameCache.delete(body.serial);
+    return { ok: true, applied };
+  });
+
+  // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
+  app.post("/internal/apps/install-buffer", async (req) => {
+    const body = req.body as { serial: string; fileName: string; dataBase64: string };
+    if (!body.serial || !body.dataBase64) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu serial hoặc nội dung tệp APK.");
+    }
+    const safeName = (body.fileName || "upload.apk").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const tmpPath = path.join(os.tmpdir(), `taki-apk-${Date.now()}-${safeName}`);
+    const buf = Buffer.from(body.dataBase64, "base64");
+    if (buf.length > 150 * 1024 * 1024) {
+      throw new TakiError("VALIDATION_ERROR", "Tệp APK vượt quá giới hạn 150 MB.");
+    }
+    fs.writeFileSync(tmpPath, buf);
+    try {
+      const adbBin = await resolveAdbBin();
+      const { stdout } = await execSafe(adbBin, ["-s", body.serial, "install", "-r", tmpPath], 90000);
+      return { ok: true, bytes: buf.length, output: stdout.trim() };
+    } finally {
+      fs.rmSync(tmpPath, { force: true });
+    }
   });
 
   function getDiskAvailableGb(): number {

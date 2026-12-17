@@ -127,12 +127,13 @@ function StatusBadge({ state }: { state: string }) {
 }
 
 /**
- * Component hiển thị khung hình Android thật trực tiếp trong trình duyệt (tự dừng khi tab ẩn theo Mục 06).
+ * Component hiển thị khung hình Android thật chống nhấp nháy (double-buffered Image preloader),
+ * tự tạm dừng khi ẩn tab trình duyệt theo Mục 06.
  */
 function LivePhoneFeed({
   deviceId,
   active,
-  intervalMs = 900,
+  intervalMs = 450,
   refreshTrigger = 0,
 }: {
   deviceId: string;
@@ -140,33 +141,47 @@ function LivePhoneFeed({
   intervalMs?: number;
   refreshTrigger?: number;
 }) {
-  const [tick, setTick] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [visibleSrc, setVisibleSrc] = useState<string | null>(null);
 
   useEffect(() => {
-    setTick((t) => t + 1);
-    setFailed(false);
-  }, [refreshTrigger, active, deviceId]);
+    if (!active) {
+      setVisibleSrc(null);
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
 
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        setTick((t) => t + 1);
-      }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [active, intervalMs]);
+    const fetchNext = () => {
+      if (cancelled || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      const nextUrl = `${api.baseUrl}/devices/${deviceId}/frame?t=${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const loader = new Image();
+      loader.onload = () => {
+        if (!cancelled) setVisibleSrc(nextUrl);
+        inFlight = false;
+      };
+      loader.onerror = () => {
+        inFlight = false;
+      };
+      loader.src = nextUrl;
+    };
 
-  if (!active || failed) return null;
+    fetchNext();
+    const timer = window.setInterval(fetchNext, intervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [active, deviceId, intervalMs, refreshTrigger]);
+
+  if (!active || !visibleSrc) return null;
 
   return (
     <img
       className="live-screen-img"
-      src={`${api.baseUrl}/devices/${deviceId}/frame?t=${tick}`}
+      src={visibleSrc}
       alt={`Màn hình trực tiếp ${deviceId}`}
       draggable={false}
-      onError={() => setFailed(true)}
     />
   );
 }
@@ -239,6 +254,18 @@ export function App() {
   const [multiRipple, setMultiRipple] = useState<{ x: number; y: number; ts: number } | null>(null);
   const [multiResults, setMultiResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; msg: string }>>([]);
   const [frameBump, setFrameBump] = useState<number>(0);
+  const [streamIntervalMs, setStreamIntervalMs] = useState<number>(450);
+  const [pointerStart, setPointerStart] = useState<{ x: number; y: number; px: number; py: number } | null>(null);
+
+  // Mô phỏng môi trường QA chuẩn Android SDK + kéo thả APK hàng loạt
+  const [qaGpsPreset, setQaGpsPreset] = useState<string>("21.0285,105.8542");
+  const [qaNetSpeed, setQaNetSpeed] = useState<"full" | "lte" | "umts" | "edge" | "gsm">("full");
+  const [qaBattery, setQaBattery] = useState<number>(85);
+  const [qaCharging, setQaCharging] = useState<boolean>(true);
+  const [qaOrientation, setQaOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [apkDragging, setApkDragging] = useState<boolean>(false);
+  const [apkUploading, setApkUploading] = useState<boolean>(false);
+  const [apkBatchResults, setApkBatchResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; message: string }>>([]);
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -540,6 +567,69 @@ export function App() {
       }
       setMultiSelectedIds(presets.map((p) => p.id));
     }, "Đã sẵn sàng 4 màn hình TAKI-01 → TAKI-04 trên tường điều khiển đồng bộ.");
+  }
+
+  async function applyQaEnvToDevices(targetIds: string[]) {
+    if (targetIds.length === 0) {
+      setErrorMsg("Chưa chọn máy nào để áp dụng môi trường mô phỏng.");
+      return;
+    }
+    const [latStr, lonStr] = qaGpsPreset.split(",");
+    const lat = Number(latStr);
+    const lon = Number(lonStr);
+    const results: Array<{ deviceId: string; name: string; ok: boolean; msg: string }> = [];
+    await Promise.all(
+      targetIds.map(async (id) => {
+        const d = devices.find((x) => x.id === id);
+        try {
+          const res = await api.applyEnv(id, {
+            gps: Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : undefined,
+            networkSpeed: qaNetSpeed,
+            batteryLevel: qaBattery,
+            batteryCharging: qaCharging,
+            orientation: qaOrientation,
+          });
+          results.push({ deviceId: id, name: d?.name || id, ok: true, msg: res.applied.join(", ") });
+        } catch (err: any) {
+          results.push({ deviceId: id, name: d?.name || id, ok: false, msg: err?.message || "Lỗi áp dụng" });
+        }
+      }),
+    );
+    setMultiResults(results);
+    setFrameBump((b) => b + 1);
+    const okCount = results.filter((r) => r.ok).length;
+    setNotice(`Đã áp dụng môi trường QA (GPS/Mạng/Pin/Xoay) cho ${okCount}/${targetIds.length} máy.`);
+  }
+
+  async function handleBatchApkFile(file: File, targetIds: string[]) {
+    if (!file.name.toLowerCase().endsWith(".apk")) {
+      setErrorMsg("Vui lòng chọn hoặc kéo thả tệp có đuôi .apk.");
+      return;
+    }
+    if (targetIds.length === 0) {
+      setErrorMsg("Chưa chọn máy đích để cài APK.");
+      return;
+    }
+    setApkUploading(true);
+    setErrorMsg(null);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const dataBase64 = btoa(binary);
+      const res = await api.batchInstallApk(targetIds, file.name, dataBase64);
+      setApkBatchResults(res.results);
+      const okCount = res.results.filter((r) => r.ok).length;
+      setNotice(`Đã cài '${file.name}' lên ${okCount}/${res.results.length} máy.`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Lỗi cài APK hàng loạt.");
+    } finally {
+      setApkUploading(false);
+    }
   }
 
   return (
@@ -1004,6 +1094,73 @@ export function App() {
                 </div>
               </div>
 
+              {/* Thanh mô phỏng môi trường chuẩn Android SDK (GPS, Mạng, Pin, Xoay, Tốc độ khung hình) */}
+              <div className="qa-env-bar">
+                <strong style={{ fontSize: 13.5 }}>Môi trường QA:</strong>
+                <select
+                  className="select"
+                  style={{ width: 195 }}
+                  value={qaGpsPreset}
+                  onChange={(e) => setQaGpsPreset(e.target.value)}
+                >
+                  <option value="21.0285,105.8542">GPS: Hà Nội (21.03, 105.85)</option>
+                  <option value="10.8231,106.6297">GPS: TP.HCM (10.82, 106.63)</option>
+                  <option value="16.0544,108.2022">GPS: Đà Nẵng (16.05, 108.20)</option>
+                  <option value="1.3521,103.8198">GPS: Singapore (1.35, 103.82)</option>
+                </select>
+                <select
+                  className="select"
+                  style={{ width: 150 }}
+                  value={qaNetSpeed}
+                  onChange={(e) => setQaNetSpeed(e.target.value as any)}
+                >
+                  <option value="full">Mạng: Wi-Fi tối đa</option>
+                  <option value="lte">Mạng: 4G LTE</option>
+                  <option value="umts">Mạng: 3G UMTS</option>
+                  <option value="edge">Mạng: 2G EDGE</option>
+                </select>
+                <label className="row" style={{ gap: 6, fontSize: 13.5, fontWeight: 600 }}>
+                  Pin: {qaBattery}%
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    value={qaBattery}
+                    onChange={(e) => setQaBattery(Number(e.target.value))}
+                    style={{ width: 90 }}
+                  />
+                </label>
+                <label className="row" style={{ gap: 6, cursor: "pointer", fontSize: 13.5, fontWeight: 600 }}>
+                  <input type="checkbox" checked={qaCharging} onChange={(e) => setQaCharging(e.target.checked)} />
+                  Đang sạc
+                </label>
+                <select
+                  className="select"
+                  style={{ width: 135 }}
+                  value={qaOrientation}
+                  onChange={(e) => setQaOrientation(e.target.value as any)}
+                >
+                  <option value="portrait">Màn hình Dọc</option>
+                  <option value="landscape">Màn hình Ngang</option>
+                </select>
+                <select
+                  className="select"
+                  style={{ width: 145 }}
+                  value={streamIntervalMs}
+                  onChange={(e) => setStreamIntervalMs(Number(e.target.value))}
+                >
+                  <option value={250}>Hình: Nhanh (4 FPS)</option>
+                  <option value={450}>Hình: Mượt (2 FPS)</option>
+                  <option value={950}>Hình: Tiết kiệm</option>
+                </select>
+                <button
+                  className="btn btn-warn"
+                  onClick={() => applyQaEnvToDevices(multiSelectedIds)}
+                >
+                  Áp dụng cho {multiSelectedIds.length} máy
+                </button>
+              </div>
+
               {multiResults.length > 0 && (
                 <div className="sync-status-strip">
                   {multiResults.map((r) => (
@@ -1039,17 +1196,34 @@ export function App() {
 
                     <div
                       className="mini-phone-screen"
-                      onClick={(e) => {
+                      onPointerDown={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
-                        const x = Number(((e.clientX - rect.left) / rect.width).toFixed(4));
-                        const y = Number(((e.clientY - rect.top) / rect.height).toFixed(4));
-                        void broadcastMultiInput({ kind: "tap", x, y }, d.id);
+                        setPointerStart({
+                          x: Number(((e.clientX - rect.left) / rect.width).toFixed(4)),
+                          y: Number(((e.clientY - rect.top) / rect.height).toFixed(4)),
+                          px: e.clientX,
+                          py: e.clientY,
+                        });
+                      }}
+                      onPointerUp={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const endX = Number(((e.clientX - rect.left) / rect.width).toFixed(4));
+                        const endY = Number(((e.clientY - rect.top) / rect.height).toFixed(4));
+                        if (pointerStart && Math.hypot(e.clientX - pointerStart.px, e.clientY - pointerStart.py) >= 18) {
+                          void broadcastMultiInput(
+                            { kind: "swipe", x: pointerStart.x, y: pointerStart.y, endX, endY, durationMs: 260 },
+                            d.id,
+                          );
+                        } else {
+                          void broadcastMultiInput({ kind: "tap", x: endX, y: endY }, d.id);
+                        }
+                        setPointerStart(null);
                       }}
                     >
                       <LivePhoneFeed
                         deviceId={d.id}
                         active={Boolean(d.serial) && d.state === "READY"}
-                        intervalMs={900}
+                        intervalMs={streamIntervalMs}
                         refreshTrigger={frameBump}
                       />
                       <div className="row screen-overlay-bar" style={{ justifyContent: "space-between" }}>
@@ -1494,7 +1668,55 @@ export function App() {
 
         {/* 07 ỨNG DỤNG & TỆP */}
         {screen === "apps" && (
-          <div className="grid-2">
+          <div style={{ display: "grid", gap: 18 }}>
+            <div className="card">
+              <h3>Kéo thả tệp .APK để cài đồng loạt lên nhiều máy ({multiSelectedIds.length} máy đang chọn)</h3>
+              <div
+                className={`apk-dropzone ${apkDragging ? "dragging" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setApkDragging(true);
+                }}
+                onDragLeave={() => setApkDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setApkDragging(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleBatchApkFile(file, multiSelectedIds.length ? multiSelectedIds : devices.map((d) => d.id));
+                }}
+                onClick={() => document.getElementById("taki-apk-file-input")?.click()}
+              >
+                <FolderUp size={36} color="#0a58ca" />
+                <div style={{ fontSize: 16, fontWeight: 700, marginTop: 8 }}>
+                  {apkUploading ? "Đang cài đặt APK lên các máy đã chọn..." : "Kéo thả tệp .APK vào đây hoặc bấm để chọn tệp"}
+                </div>
+                <div className="muted" style={{ marginTop: 4 }}>
+                  Hệ thống sẽ cài song song tới: {(multiSelectedIds.length ? multiSelectedIds : devices.map((d) => d.id)).join(", ") || "Chưa có máy"}
+                </div>
+                <input
+                  id="taki-apk-file-input"
+                  type="file"
+                  accept=".apk"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleBatchApkFile(file, multiSelectedIds.length ? multiSelectedIds : devices.map((d) => d.id));
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+              {apkBatchResults.length > 0 && (
+                <div className="sync-status-strip" style={{ marginTop: 12 }}>
+                  {apkBatchResults.map((r) => (
+                    <span key={r.deviceId} className={`badge ${r.ok ? "ok" : "err"}`}>
+                      {r.name}: {r.message}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid-2">
             <div className="card">
               <h3>Quản lý ứng dụng APK (Máy đích: {selectedDevice?.name || "Chưa chọn"})</h3>
               <div style={{ display: "grid", gap: 12 }}>
@@ -1628,6 +1850,7 @@ export function App() {
                   </button>
                 </div>
               </div>
+            </div>
             </div>
           </div>
         )}

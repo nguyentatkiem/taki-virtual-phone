@@ -630,3 +630,27 @@ input[type="checkbox"] {
   flex-wrap: wrap;
 }
 
+.apk-dropzone {
+  border: 2.5px dashed #60a5fa;
+  border-radius: 16px;
+  background: #f0f7ff;
+  padding: 26px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.apk-dropzone.dragging {
+  background: #dbeafe;
+  border-color: var(--taki-blue);
+}
+
+.qa-env-bar {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+

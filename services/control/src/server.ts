@@ -77,7 +77,7 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
   const secrets = new HybridSecretStore(dataRoot);
   const networkProvider = new ProxyNetworkProvider();
 
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 160 * 1024 * 1024 });
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
@@ -1047,6 +1047,82 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
       details: { syncedBytes: workerRes.syncedBytes },
     });
     return { ...workerRes, deviceId: id, requestId };
+  });
+
+  // --- MÔ PHỎNG MÔI TRƯỜNG QA (GPS, MẠNG, PIN, XOAY) ---
+  app.post("/v1/devices/:id/env", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as {
+      gps?: { lat: number; lon: number };
+      networkSpeed?: "full" | "lte" | "umts" | "edge" | "gsm";
+      batteryLevel?: number;
+      batteryCharging?: boolean;
+      orientation?: "portrait" | "landscape";
+    }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+
+    const workerRes = await callWorker<{ ok: boolean; applied: string[] }>(
+      device.workerId,
+      "/internal/env/apply",
+      { serial: device.serial, ...body },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.env.apply",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { applied: workerRes.applied },
+    });
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  // --- CÀI APK HÀNG LOẠT TỪ KÉO-THẢ TRÊN TRÌNH DUYỆT ---
+  app.post("/v1/devices/batch-apk", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = (req.body as { deviceIds?: string[]; fileName?: string; dataBase64?: string }) ?? {};
+    if (!body.deviceIds?.length || !body.dataBase64) {
+      throw new TakiError("VALIDATION_ERROR", "Cần chọn ít nhất 1 máy đích và đính kèm tệp APK.");
+    }
+    const results = await Promise.all(
+      body.deviceIds.map(async (devId) => {
+        const device = store.getDevice(devId);
+        if (!device) return { deviceId: devId, name: devId, ok: false, message: "Không tìm thấy máy" };
+        if (!device.serial) return { deviceId: devId, name: device.name, ok: false, message: "Máy chưa bật" };
+        try {
+          const res = await callWorker<{ ok: boolean; output: string }>(
+            device.workerId,
+            "/internal/apps/install-buffer",
+            { serial: device.serial, fileName: body.fileName || "upload.apk", dataBase64: body.dataBase64 },
+            requestId,
+          );
+          return { deviceId: devId, name: device.name, ok: Boolean(res?.ok), message: res?.output || "Đã cài đặt" };
+        } catch (err) {
+          return {
+            deviceId: devId,
+            name: device.name,
+            ok: false,
+            message: err instanceof Error ? err.message : "Lỗi cài APK",
+          };
+        }
+      }),
+    );
+    store.writeAudit({
+      actor: getActor(req),
+      action: "apps.batch_apk",
+      target: body.deviceIds.join(","),
+      outcome: results.every((r) => r.ok) ? "ok" : "error",
+      requestId,
+      details: { fileName: body.fileName, count: results.length },
+    });
+    return { requestId, results };
   });
 
   return { app, store, events, secrets };
