@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-12-17T04:07:00.000Z",
+  "version": "1.0.0",
+  "environment": {
+    "os": "macOS 26.5.1 (arm64)",
+    "ramGb": 64,
+    "node": "v24.22.1",
+    "pnpm": "10.32.1"
+  },
+  "suites": {
+    "typecheck": { "status": "passed", "packages": 8 },
+    "build": { "status": "passed", "packages": 8 },
+    "unit_and_contracts": { "status": "passed", "passed": 9, "total": 9 },
+    "integration": { "status": "passed", "passed": 2, "total": 2 },
+    "e2e": { "status": "passed", "passed": 1, "total": 1 },
+    "acceptance_m1": { "status": "passed", "passed": 4, "total": 4 },
+    "bench_control_plane": { "status": "passed", "operations": 1000, "misrouted": 0, "p95Ms": 0.135 },
+    "real_avd_mac_acceptance": {
+      "status": "blocked",
+      "reason": "Thiếu Android SDK (adb, emulator, avdmanager), system-images ARM64, scrcpy và appium trên máy hiện tại."
+    }
+  }
+}

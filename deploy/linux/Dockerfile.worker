@@ -1,0 +1,9 @@
+FROM node:22-slim
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages ./packages
+COPY services/worker ./services/worker
+RUN pnpm install --frozen-lockfile --filter @taki/worker...
+EXPOSE 4020
+CMD ["pnpm", "--filter", "@taki/worker", "start"]

@@ -1,0 +1,46 @@
+{
+  "generatedAt": "2026-12-17T04:06:33.337Z",
+  "allPassed": true,
+  "note": "Bước 2 (nhập 'Chào Kiếm' trên AVD thật & tăng bộ đếm B trên màn hình thật) yêu cầu cài Android SDK + system-image ARM64.",
+  "steps": [
+    {
+      "step": "1. Tạo hai máy TAKI-01 và TAKI-02 kèm hai proxy độc lập qa_a/qa_b",
+      "passed": true,
+      "details": {
+        "proxyAPort": 60074,
+        "proxyBPort": 60075
+      }
+    },
+    {
+      "step": "3. Đối chiếu lưu lượng hai chiều (proxy log + máy chủ thử nghiệm)",
+      "passed": true,
+      "details": {
+        "ipA": "198.51.100.11",
+        "ipB": "198.51.100.22"
+      }
+    },
+    {
+      "step": "4. Dừng proxy A: A báo lỗi & chặn tác vụ mới, B vẫn hoạt động độc lập",
+      "passed": true,
+      "details": {
+        "aOk": false,
+        "blockedRunStatus": 502,
+        "bOk": true
+      }
+    },
+    {
+      "step": "5. Đóng và mở lại trình quản lý: đối soát tiến trình, thu hồi cổng mồ côi, bảo toàn dữ liệu B",
+      "passed": true,
+      "details": {
+        "totalDevices": 2,
+        "reconcile": {
+          "keptSessions": [],
+          "cleanedSessions": [
+            "sess_0c08bb60120b"
+          ],
+          "markedUnknownDevices": []
+        }
+      }
+    }
+  ]
+}

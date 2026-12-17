@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+out/
+release/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+.DS_Store
+coverage/
+*.log
+artifacts/*.png
+fixtures/sample-app/build/
+fixtures/sample-app/.gradle/

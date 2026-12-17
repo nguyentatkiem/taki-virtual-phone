@@ -1,0 +1,60 @@
+# Cụm triển khai Linux nhiều worker — TAKI Virtual Phone (Mục 11 & 12 M5/M6)
+# Mặc định chỉ công khai giao diện trên 127.0.0.1; không công khai cổng ADB, Appium hay video thô.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: taki_virtual_phone
+      POSTGRES_USER: taki
+      POSTGRES_PASSWORD: ${TAKI_POSTGRES_PASSWORD:-CHANGE_ME_BEFORE_PROD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../../services/control/src/db/postgres/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+    networks:
+      - taki_internal
+
+  control:
+    build:
+      context: ../..
+      dockerfile: deploy/linux/Dockerfile.control
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    ports:
+      - "127.0.0.1:4010:4010"
+    environment:
+      TAKI_CONTROL_HOST: 0.0.0.0
+      TAKI_CONTROL_PORT: 4010
+      TAKI_DB_DRIVER: postgres
+      TAKI_POSTGRES_URL: postgres://taki:${TAKI_POSTGRES_PASSWORD:-CHANGE_ME_BEFORE_PROD}@postgres:5432/taki_virtual_phone
+      TAKI_WORKER_TOKEN: ${TAKI_WORKER_TOKEN:-change-me-cluster-token}
+      TAKI_AI_REMOTE_ENABLED: "false"
+    networks:
+      - taki_internal
+
+  worker-linux-01:
+    build:
+      context: ../..
+      dockerfile: deploy/linux/Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      - control
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      TAKI_WORKER_ID: worker-linux-01
+      TAKI_WORKER_HOST: 0.0.0.0
+      TAKI_WORKER_PORT: 4020
+      TAKI_CONTROL_URL: http://control:4010
+      TAKI_WORKER_TOKEN: ${TAKI_WORKER_TOKEN:-change-me-cluster-token}
+      TAKI_WORKER_PLATFORM: linux-avd
+    networks:
+      - taki_internal
+
+volumes:
+  pg_data:
+
+networks:
+  taki_internal:
+    driver: bridge

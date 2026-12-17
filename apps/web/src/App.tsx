@@ -1,0 +1,2036 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  Archive,
+  Bot,
+  CheckCircle2,
+  FileBarChart2,
+  FolderUp,
+  Grid2X2,
+  Home,
+  ArrowLeft,
+  Layers,
+  Lock,
+  Network,
+  Play,
+  PlusCircle,
+  RefreshCw,
+  Send,
+  Server,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Square,
+  Unlock,
+  Workflow,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import { api } from "./api";
+
+type ScreenId =
+  | "setup"
+  | "overview"
+  | "grid"
+  | "multicontrol"
+  | "create"
+  | "control"
+  | "network"
+  | "apps"
+  | "snapshots"
+  | "scripts"
+  | "ai"
+  | "reports"
+  | "workers";
+
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{ id: ScreenId; label: string; icon: React.ReactNode }>;
+}> = [
+  {
+    heading: "Vận hành chính",
+    items: [
+      { id: "overview", label: "02 Tổng quan", icon: <Activity size={18} /> },
+      { id: "grid", label: "03 Lưới điện thoại", icon: <Grid2X2 size={18} /> },
+      { id: "multicontrol", label: "Điều khiển nhiều máy", icon: <Layers size={18} /> },
+      { id: "create", label: "04 Tạo máy mới", icon: <PlusCircle size={18} /> },
+      { id: "control", label: "05 Điều khiển 1 máy", icon: <Smartphone size={18} /> },
+    ],
+  },
+  {
+    heading: "Mạng & Dữ liệu",
+    items: [
+      { id: "network", label: "06 Mạng & Proxy", icon: <Network size={18} /> },
+      { id: "apps", label: "07 Ứng dụng & Tệp", icon: <FolderUp size={18} /> },
+      { id: "snapshots", label: "08 Sao lưu", icon: <Archive size={18} /> },
+    ],
+  },
+  {
+    heading: "Tự động hóa & Hệ thống",
+    items: [
+      { id: "scripts", label: "09 Kịch bản", icon: <Workflow size={18} /> },
+      { id: "ai", label: "10 Trợ lý AI", icon: <Bot size={18} /> },
+      { id: "reports", label: "11 Báo cáo", icon: <FileBarChart2 size={18} /> },
+      { id: "workers", label: "12 Máy chủ", icon: <Server size={18} /> },
+      { id: "setup", label: "01 Thiết lập SDK", icon: <Settings size={18} /> },
+    ],
+  },
+];
+
+const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+const STATUS_LABELS: Record<string, string> = {
+  READY: "Sẵn sàng",
+  STOPPED: "Đã tắt",
+  STARTING: "Đang bật",
+  STOPPING: "Đang tắt",
+  ERROR: "Đang lỗi",
+  UNKNOWN: "Chưa rõ",
+  HEALTHY: "Mạng tốt",
+  DEGRADED: "Suy giảm",
+  FAILED: "Lỗi proxy",
+  online: "Trực tuyến",
+  offline: "Ngoại tuyến",
+  succeeded: "Hoàn tất",
+  queued: "Chờ chạy",
+  running: "Đang chạy",
+  failed: "Thất bại",
+  cancelled: "Đã hủy",
+  ok: "Đạt",
+};
+
+function StatusBadge({ state }: { state: string }) {
+  const label = STATUS_LABELS[state] || state;
+  if (state === "READY" || state === "HEALTHY" || state === "online" || state === "succeeded" || state === "ok") {
+    return (
+      <span className="badge ok">
+        <CheckCircle2 size={15} /> {label}
+      </span>
+    );
+  }
+  if (state === "STARTING" || state === "STOPPING" || state === "DEGRADED" || state === "queued" || state === "running") {
+    return (
+      <span className="badge warn">
+        <AlertTriangle size={15} /> {label}
+      </span>
+    );
+  }
+  if (state === "ERROR" || state === "FAILED" || state === "offline" || state === "failed") {
+    return (
+      <span className="badge err">
+        <XCircle size={15} /> {label}
+      </span>
+    );
+  }
+  return <span className="badge neutral">{label}</span>;
+}
+
+/**
+ * Component hiển thị khung hình Android thật trực tiếp trong trình duyệt (tự dừng khi tab ẩn theo Mục 06).
+ */
+function LivePhoneFeed({
+  deviceId,
+  active,
+  intervalMs = 900,
+  refreshTrigger = 0,
+}: {
+  deviceId: string;
+  active: boolean;
+  intervalMs?: number;
+  refreshTrigger?: number;
+}) {
+  const [tick, setTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setTick((t) => t + 1);
+    setFailed(false);
+  }, [refreshTrigger, active, deviceId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setTick((t) => t + 1);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [active, intervalMs]);
+
+  if (!active || failed) return null;
+
+  return (
+    <img
+      className="live-screen-img"
+      src={`${api.baseUrl}/devices/${deviceId}/frame?t=${tick}`}
+      alt={`Màn hình trực tiếp ${deviceId}`}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+export function App() {
+  const [screen, setScreen] = useState<ScreenId>("overview");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [envReport, setEnvReport] = useState<any>(null);
+  const [sdkOverride, setSdkOverride] = useState("");
+  const [devices, setDevices] = useState<any[]>([]);
+  const [stateFilter, setStateFilter] = useState<string>("");
+  const [searchText, setSearchText] = useState("");
+  const [gridCols, setGridCols] = useState(2);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
+  const [activeLease, setActiveLease] = useState<any>(null);
+  const [profiles, setProfiles] = useState<any[]>([]);
+  const [probes, setProbes] = useState<any[]>([]);
+  const [snapshots, setSnapshots] = useState<any[]>([]);
+  const [jobs, setJobs] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [workers, setWorkers] = useState<any[]>([]);
+
+  // Form states
+  const [newDevName, setNewDevName] = useState("TAKI-01");
+  const [newDevId, setNewDevId] = useState("dev_a");
+  const [newDevProvider, setNewDevProvider] = useState("mac-avd");
+  const [newDevProfile, setNewDevProfile] = useState("");
+  const [newDevRam, setNewDevRam] = useState(4096);
+
+  const [netName, setNetName] = useState("Proxy thử nghiệm QA-A");
+  const [netProtocol, setNetProtocol] = useState("http");
+  const [netHost, setNetHost] = useState("127.0.0.1");
+  const [netPort, setNetPort] = useState(18081);
+  const [netUser, setNetUser] = useState("");
+  const [netPass, setNetPass] = useState("");
+
+  const [aiPrompt, setAiPrompt] = useState(
+    "Trên TAKI-02, mở ứng dụng thử, tăng bộ đếm lên 3 và báo cho tôi nếu mở lại mà mất số",
+  );
+  const [aiProposal, setAiProposal] = useState<any>(null);
+  const [snapName, setSnapName] = useState("clean-state-01");
+  const [controlText, setControlText] = useState("Chào Kiếm");
+
+  const [wsStatus, setWsStatus] = useState<"connected" | "resyncing" | "offline">("offline");
+  const [lastSeq, setLastSeq] = useState<number>(0);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [batchResults, setBatchResults] = useState<Array<{ deviceId: string; ok: boolean; message: string }>>([]);
+  const [apkPath, setApkPath] = useState("./fixtures/sample-app/app/build/outputs/apk/debug/app-debug.apk");
+  const [pkgName, setPkgName] = useState("vn.taki.sampleapp");
+  const [fileLocalPath, setFileLocalPath] = useState("./README.vi.md");
+  const [fileRemotePath, setFileRemotePath] = useState("/sdcard/Download/README.vi.md");
+  const [clipboardText, setClipboardText] = useState("Chào Kiếm");
+  const [scriptName, setScriptName] = useState("Kiểm tra bộ đếm bền vững");
+  const [scriptSteps, setScriptSteps] = useState<Array<{ op: string; target?: string; value?: string }>>([
+    { op: "launchApp", target: "vn.taki.sampleapp" },
+    { op: "assertText", target: "counter", value: "0" },
+    { op: "tap", target: "increment" },
+    { op: "assertText", target: "counter", value: "1" },
+  ]);
+
+  // Multi-Screen Sync Control Wall states
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [multiSyncEnabled, setMultiSyncEnabled] = useState<boolean>(true);
+  const [multiCols, setMultiCols] = useState<number>(4);
+  const [multiLeases, setMultiLeases] = useState<Record<string, { id: string; token: string }>>({});
+  const [multiText, setMultiText] = useState<string>("Chào Kiếm");
+  const [multiRipple, setMultiRipple] = useState<{ x: number; y: number; ts: number } | null>(null);
+  const [multiResults, setMultiResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; msg: string }>>([]);
+  const [frameBump, setFrameBump] = useState<number>(0);
+
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const [env, devRes, profRes, probeRes, snapRes, jobRes, audRes, wkRes] = await Promise.all([
+        api.getEnvironment(sdkOverride || undefined),
+        api.listDevices(searchText || undefined, stateFilter || undefined),
+        api.listNetworkProfiles(),
+        api.listNetworkProbes(),
+        api.listSnapshots(),
+        api.listJobs(),
+        api.listAudit("json"),
+        api.listWorkers(),
+      ]);
+      setEnvReport(env);
+      setDevices(devRes.items);
+      setProfiles(profRes.items);
+      setProbes(probeRes.items);
+      setSnapshots(snapRes.items);
+      setJobs(jobRes.items);
+      setAuditLogs(audRes.items);
+      setWorkers(wkRes.items);
+      if (!selectedDeviceId && devRes.items.length > 0) {
+        setSelectedDeviceId(devRes.items[0].id);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Không kết nối được tới máy chủ điều phối TAKI (127.0.0.1:4010).");
+    } finally {
+      setLoading(false);
+    }
+  }, [sdkOverride, searchText, stateFilter, selectedDeviceId]);
+
+  useEffect(() => {
+    refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    const wsUrl = (import.meta.env.VITE_WS_URL as string | undefined) || "ws://127.0.0.1:4010/v1/events";
+    let ws: WebSocket | null = null;
+    let closed = false;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => setWsStatus("connected");
+      ws.onclose = () => {
+        if (!closed) setWsStatus("offline");
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { seq?: number; type?: string };
+          if (typeof msg.seq === "number") {
+            setLastSeq((prev) => {
+              if (prev > 0 && msg.seq! > prev + 1) {
+                setWsStatus("resyncing");
+                void refreshAll().then(() => setWsStatus("connected"));
+              }
+              return Math.max(prev, msg.seq!);
+            });
+            if (msg.type && msg.type !== "connection.ready") {
+              void refreshAll();
+            }
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      };
+    } catch {
+      setWsStatus("offline");
+    }
+    return () => {
+      closed = true;
+      ws?.close();
+    };
+  }, [refreshAll]);
+
+  const selectedDevice = useMemo(
+    () => devices.find((d) => d.id === selectedDeviceId) || devices[0] || null,
+    [devices, selectedDeviceId],
+  );
+
+  const readyCount = devices.filter((d) => d.state === "READY").length;
+  const errorCount = devices.filter((d) => d.state === "ERROR" || d.state === "UNKNOWN").length;
+  const proxyErrorCount = devices.filter((d) => d.networkHealth === "FAILED").length;
+
+  async function runWithFeedback(fn: () => Promise<void>, successText: string) {
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await fn();
+      setNotice(successText);
+      await refreshAll();
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Thao tác thất bại.");
+    }
+  }
+
+  function toggleBatchDevice(id: string) {
+    setSelectedBatchIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  async function runBatchAction(kind: "start" | "stop" | "probe", targetIds?: string[]) {
+    const ids = targetIds ?? selectedBatchIds;
+    const targets = devices.filter((d) => ids.includes(d.id));
+    if (targets.length === 0) return;
+    const results: Array<{ deviceId: string; ok: boolean; message: string }> = [];
+    for (const d of targets) {
+      try {
+        if (kind === "probe") {
+          const res = await api.probeNetwork(d.id);
+          results.push({
+            deviceId: d.id,
+            ok: Boolean(res.ok),
+            message: res.ok ? `IP ${res.observedIp}` : res.error || "Lỗi proxy",
+          });
+        } else {
+          await api.deviceAction(d.id, kind, d.revision);
+          results.push({ deviceId: d.id, ok: true, message: `Đã gửi lệnh ${kind}` });
+        }
+      } catch (err: any) {
+        results.push({ deviceId: d.id, ok: false, message: err?.message || "Lỗi" });
+      }
+    }
+    setBatchResults(results);
+    setNotice(`Đã thực hiện thao tác hàng loạt trên ${targets.length} máy.`);
+    await refreshAll();
+  }
+
+  async function quickCreatePair() {
+    await runWithFeedback(async () => {
+      const existingProfIds = new Set(profiles.map((p) => p.id));
+      if (!existingProfIds.has("qa_a")) {
+        await api.createNetworkProfile({
+          id: "qa_a",
+          name: "Proxy thử nghiệm QA-A",
+          protocol: "http",
+          host: "127.0.0.1",
+          port: 18081,
+        });
+      }
+      if (!existingProfIds.has("qa_b")) {
+        await api.createNetworkProfile({
+          id: "qa_b",
+          name: "Proxy thử nghiệm QA-B",
+          protocol: "http",
+          host: "127.0.0.1",
+          port: 18082,
+        });
+      }
+      const existingDevIds = new Set(devices.map((d) => d.id));
+      if (!existingDevIds.has("dev_a")) {
+        await api.createDevice({
+          id: "dev_a",
+          name: "TAKI-01",
+          provider: "mac-avd",
+          runtimeName: "taki_a",
+          networkProfileId: "qa_a",
+        });
+      }
+      if (!existingDevIds.has("dev_b")) {
+        await api.createDevice({
+          id: "dev_b",
+          name: "TAKI-02",
+          provider: "mac-avd",
+          runtimeName: "taki_b",
+          networkProfileId: "qa_b",
+        });
+      }
+    }, "Đã khởi tạo nhanh bộ đôi TAKI-01 (qa_a) & TAKI-02 (qa_b).");
+  }
+
+  function getNavCount(id: ScreenId): number | null {
+    if (id === "grid") return devices.length;
+    if (id === "multicontrol") return multiSelectedIds.length || devices.length;
+    if (id === "network") return profiles.length;
+    if (id === "snapshots") return snapshots.length;
+    if (id === "scripts") return jobs.length;
+    if (id === "workers") return workers.length;
+    return null;
+  }
+
+  // Tự động chọn tất cả thiết bị lần đầu khi vào tường điều khiển nhiều máy
+  useEffect(() => {
+    if (multiSelectedIds.length === 0 && devices.length > 0) {
+      setMultiSelectedIds(devices.map((d) => d.id));
+    }
+  }, [devices, multiSelectedIds.length]);
+
+  function toggleMultiDevice(id: string) {
+    setMultiSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  async function acquireAllMultiLeases() {
+    const targets = devices.filter((d) => multiSelectedIds.includes(d.id));
+    if (targets.length === 0) return;
+    setErrorMsg(null);
+    const nextLeases: Record<string, { id: string; token: string }> = { ...multiLeases };
+    const results: Array<{ deviceId: string; name: string; ok: boolean; msg: string }> = [];
+    await Promise.all(
+      targets.map(async (d) => {
+        try {
+          const lease = await api.acquireLease(d.id, "operator-multi", "control");
+          nextLeases[d.id] = { id: lease.id, token: lease.token };
+          results.push({ deviceId: d.id, name: d.name, ok: true, msg: "Đã giữ quyền" });
+        } catch (err: any) {
+          results.push({ deviceId: d.id, name: d.name, ok: false, msg: err?.message || "Không giữ được quyền" });
+        }
+      }),
+    );
+    setMultiLeases(nextLeases);
+    setMultiResults(results);
+    setNotice(`Đã xin quyền điều khiển đồng loạt cho ${targets.length} máy.`);
+  }
+
+  async function releaseAllMultiLeases() {
+    const entries = Object.entries(multiLeases);
+    await Promise.all(
+      entries.map(async ([, lease]) => {
+        try {
+          await api.releaseLease(lease.id);
+        } catch {
+          // ignore
+        }
+      }),
+    );
+    setMultiLeases({});
+    setMultiResults([]);
+    setNotice("Đã trả quyền điều khiển của tất cả máy (chuyển về chỉ xem).");
+  }
+
+  async function broadcastMultiInput(
+    payload: {
+      kind: "tap" | "swipe" | "key" | "text";
+      x?: number;
+      y?: number;
+      endX?: number;
+      endY?: number;
+      durationMs?: number;
+      keyCode?: string;
+      text?: string;
+    },
+    originDeviceId?: string,
+  ) {
+    const targetIds = multiSyncEnabled
+      ? multiSelectedIds
+      : originDeviceId
+        ? [originDeviceId]
+        : multiSelectedIds.slice(0, 1);
+    const targets = devices.filter((d) => targetIds.includes(d.id));
+    if (targets.length === 0) {
+      setErrorMsg("Chưa chọn máy nào để gửi thao tác.");
+      return;
+    }
+
+    if (payload.kind === "tap" && payload.x !== undefined && payload.y !== undefined) {
+      setMultiRipple({ x: payload.x, y: payload.y, ts: Date.now() });
+    }
+
+    const results: Array<{ deviceId: string; name: string; ok: boolean; msg: string }> = [];
+    await Promise.all(
+      targets.map(async (d) => {
+        const lease = multiLeases[d.id];
+        if (!lease?.token) {
+          results.push({ deviceId: d.id, name: d.name, ok: false, msg: "Chưa giữ quyền điều khiển" });
+          return;
+        }
+        try {
+          await api.sendInput(d.id, {
+            leaseToken: lease.token,
+            generation: d.generation,
+            ...payload,
+          });
+          results.push({ deviceId: d.id, name: d.name, ok: true, msg: `Đã gửi ${payload.kind}` });
+        } catch (err: any) {
+          results.push({ deviceId: d.id, name: d.name, ok: false, msg: err?.message || "Lỗi gửi lệnh" });
+        }
+      }),
+    );
+    setMultiResults(results);
+    setFrameBump((b) => b + 1);
+    const okCount = results.filter((r) => r.ok).length;
+    setNotice(
+      `Đã phát thao tác '${payload.kind}' tới ${targets.length} máy (${okCount} đạt, ${targets.length - okCount} lỗi/chưa bật worker).`,
+    );
+  }
+
+  async function quickCreateFourPhones() {
+    await runWithFeedback(async () => {
+      const existing = new Set(devices.map((d) => d.id));
+      const presets = [
+        { id: "dev_a", name: "TAKI-01", runtimeName: "taki_a" },
+        { id: "dev_b", name: "TAKI-02", runtimeName: "taki_b" },
+        { id: "dev_c", name: "TAKI-03", runtimeName: "taki_c" },
+        { id: "dev_d", name: "TAKI-04", runtimeName: "taki_d" },
+      ];
+      for (const p of presets) {
+        if (!existing.has(p.id)) {
+          await api.createDevice({ ...p, provider: "mac-avd" });
+        }
+      }
+      setMultiSelectedIds(presets.map((p) => p.id));
+    }, "Đã sẵn sàng 4 màn hình TAKI-01 → TAKI-04 trên tường điều khiển đồng bộ.");
+  }
+
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">T</div>
+          <div>
+            <div className="brand-title">TAKI Virtual Phone</div>
+            <div className="brand-sub">Quản lý Android ảo • Bản 1.0</div>
+          </div>
+        </div>
+        {NAV_GROUPS.map((group) => (
+          <React.Fragment key={group.heading}>
+            <div className="nav-section">{group.heading}</div>
+            {group.items.map((item) => {
+              const count = getNavCount(item.id);
+              return (
+                <button
+                  key={item.id}
+                  className={`nav-btn ${screen === item.id ? "active" : ""}`}
+                  onClick={() => setScreen(item.id)}
+                >
+                  <span className="nav-btn-left">
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </span>
+                  {count !== null && <span className="nav-pill">{count}</span>}
+                </button>
+              );
+            })}
+          </React.Fragment>
+        ))}
+      </aside>
+
+      <main className="main">
+        <div className="topbar">
+          <div>
+            <h1>{ALL_NAV_ITEMS.find((n) => n.id === screen)?.label}</h1>
+            <div className="topbar-sub">
+              Điều khiển tập trung trên loopback 127.0.0.1 • Đồng bộ sự kiện seq #{lastSeq}
+            </div>
+          </div>
+          <div className="row">
+            <StatusBadge state={wsStatus === "connected" ? "online" : wsStatus === "resyncing" ? "DEGRADED" : "offline"} />
+            <button
+              className="btn btn-warn"
+              onClick={() => runWithFeedback(() => api.reconcile(), "Đã đối soát tiến trình & phiên chạy thực")}
+            >
+              <ShieldCheck size={17} /> Đối soát máy
+            </button>
+            <button className="btn btn-primary" onClick={refreshAll} disabled={loading}>
+              <RefreshCw size={17} /> {loading ? "Đang tải..." : "Làm mới"}
+            </button>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div className="alert err">
+            <span>{errorMsg}</span>
+            <button className="btn" onClick={refreshAll}>
+              Thử lại
+            </button>
+          </div>
+        )}
+        {notice && <div className="alert info">{notice}</div>}
+
+        {/* 02 TỔNG QUAN */}
+        {screen === "overview" && (
+          <>
+            <div className="card">
+              <h3>Thao tác nhanh</h3>
+              <div className="quick-bar">
+                <button className="btn btn-lg btn-primary" onClick={() => setScreen("create")}>
+                  <PlusCircle size={20} /> Tạo điện thoại mới
+                </button>
+                <button className="btn btn-lg btn-primary" onClick={() => setScreen("multicontrol")}>
+                  <Layers size={20} /> Điều khiển nhiều máy cùng lúc
+                </button>
+                <button className="btn btn-lg btn-success" onClick={quickCreatePair}>
+                  <Zap size={20} /> Tạo nhanh TAKI-01 & TAKI-02
+                </button>
+                <button
+                  className="btn btn-lg"
+                  disabled={devices.length === 0}
+                  onClick={() => runBatchAction("start", devices.map((d) => d.id))}
+                >
+                  <Play size={18} /> Bật tất cả ({devices.length})
+                </button>
+                <button
+                  className="btn btn-lg"
+                  disabled={devices.length === 0}
+                  onClick={() => runBatchAction("stop", devices.map((d) => d.id))}
+                >
+                  <Square size={18} /> Tắt tất cả
+                </button>
+                <button
+                  className="btn btn-lg btn-warn"
+                  disabled={devices.length === 0}
+                  onClick={() => runBatchAction("probe", devices.map((d) => d.id))}
+                >
+                  <Network size={18} /> Đo mạng tất cả
+                </button>
+              </div>
+            </div>
+
+            <div className="grid-4">
+              <div
+                className="card kpi-card ok"
+                onClick={() => {
+                  setStateFilter("READY");
+                  setScreen("grid");
+                }}
+              >
+                <div className="kpi-label">Máy sẵn sàng hoạt động</div>
+                <div className="kpi-value">{readyCount}</div>
+                <div className="muted">Bấm để lọc máy đang chạy</div>
+              </div>
+              <div
+                className="card kpi-card err"
+                onClick={() => {
+                  setStateFilter("ERROR");
+                  setScreen("grid");
+                }}
+              >
+                <div className="kpi-label">Mất kết nối / Lỗi</div>
+                <div className="kpi-value">{errorCount}</div>
+                <div className="muted">Bấm để kiểm tra máy lỗi</div>
+              </div>
+              <div className="card kpi-card warn" onClick={() => setScreen("network")}>
+                <div className="kpi-label">Cảnh báo Proxy</div>
+                <div className="kpi-value">{proxyErrorCount}</div>
+                <div className="muted">{profiles.length} hồ sơ mạng đã lưu</div>
+              </div>
+              <div className="card kpi-card" onClick={() => setScreen("workers")}>
+                <div className="kpi-label">RAM máy chủ / Worker</div>
+                <div className="kpi-value">
+                  {envReport ? `${envReport.totalMemoryGb} GB` : "..."}
+                </div>
+                <div className="muted">{workers.length} worker đang quản lý</div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h3>Danh sách điện thoại ảo ({devices.length})</h3>
+              {devices.length === 0 ? (
+                <p className="muted">
+                  Chưa có điện thoại nào. Bấm nút xanh <strong>“Tạo nhanh TAKI-01 & TAKI-02”</strong> ở trên để bắt đầu ngay.
+                </p>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Tên máy</th>
+                      <th>Mã máy</th>
+                      <th>Trạng thái</th>
+                      <th>Đường truyền</th>
+                      <th>Proxy gắn</th>
+                      <th>Thao tác nhanh</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {devices.map((d) => (
+                      <tr key={d.id}>
+                        <td>
+                          <strong style={{ fontSize: 16 }}>{d.name}</strong>
+                        </td>
+                        <td className="mono">{d.id}</td>
+                        <td>
+                          <StatusBadge state={d.state} />
+                        </td>
+                        <td>
+                          <StatusBadge state={d.networkHealth} />
+                        </td>
+                        <td className="mono">{d.networkProfileId || "Trực tiếp"}</td>
+                        <td>
+                          <div className="row">
+                            <button
+                              className="btn btn-success"
+                              onClick={() =>
+                                runWithFeedback(() => api.deviceAction(d.id, "start", d.revision), `Đã gửi lệnh bật ${d.name}`)
+                              }
+                            >
+                              <Play size={16} /> Bật
+                            </button>
+                            <button
+                              className="btn"
+                              onClick={() =>
+                                runWithFeedback(() => api.deviceAction(d.id, "stop", d.revision), `Đã gửi lệnh tắt ${d.name}`)
+                              }
+                            >
+                              <Square size={16} /> Tắt
+                            </button>
+                            <button
+                              className="btn btn-primary"
+                              onClick={() => {
+                                setSelectedDeviceId(d.id);
+                                setScreen("control");
+                              }}
+                            >
+                              <Smartphone size={16} /> Điều khiển
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* 03 LƯỚI ĐIỆN THOẠI */}
+        {screen === "grid" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 16 }}>
+              <div className="row">
+                <input
+                  className="input"
+                  style={{ width: 280 }}
+                  placeholder="Tìm theo tên máy hoặc mã máy..."
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                />
+                <select
+                  className="select"
+                  style={{ width: 200 }}
+                  value={stateFilter}
+                  onChange={(e) => setStateFilter(e.target.value)}
+                >
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="READY">Sẵn sàng (READY)</option>
+                  <option value="STOPPED">Đã tắt (STOPPED)</option>
+                  <option value="ERROR">Đang lỗi (ERROR)</option>
+                </select>
+                <button
+                  className="btn"
+                  onClick={() =>
+                    setSelectedBatchIds(
+                      selectedBatchIds.length === devices.length ? [] : devices.map((d) => d.id),
+                    )
+                  }
+                >
+                  {selectedBatchIds.length === devices.length && devices.length > 0 ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+                </button>
+              </div>
+              <div className="row">
+                <span className="muted">Số cột:</span>
+                {[2, 3, 4].map((c) => (
+                  <button
+                    key={c}
+                    className={`btn ${gridCols === c ? "btn-primary" : ""}`}
+                    onClick={() => setGridCols(c)}
+                  >
+                    {c} cột
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {selectedBatchIds.length > 0 && (
+              <div className="alert info" style={{ marginBottom: 16 }}>
+                <span>
+                  Đã chọn <strong>{selectedBatchIds.length}</strong> máy ({selectedBatchIds.join(", ")})
+                </span>
+                <div className="row">
+                  <button className="btn btn-success" onClick={() => runBatchAction("start")}>
+                    <Play size={16} /> Bật hàng loạt
+                  </button>
+                  <button className="btn btn-danger" onClick={() => runBatchAction("stop")}>
+                    <Square size={16} /> Tắt hàng loạt
+                  </button>
+                  <button className="btn btn-warn" onClick={() => runBatchAction("probe")}>
+                    <Network size={16} /> Đo proxy hàng loạt
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {batchResults.length > 0 && (
+              <div className="card" style={{ marginBottom: 16, background: "#f8fafc" }}>
+                <strong>Kết quả thao tác hàng loạt gần nhất:</strong>
+                <ul style={{ margin: "8px 0 0", paddingLeft: 20 }}>
+                  {batchResults.map((r) => (
+                    <li key={r.deviceId} className="mono">
+                      {r.deviceId}: {r.ok ? "ĐẠT" : "LỖI"} — {r.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${gridCols}, minmax(290px, 1fr))`,
+                gap: 16,
+              }}
+            >
+              {devices.map((d) => {
+                const checked = selectedBatchIds.includes(d.id);
+                return (
+                  <div key={d.id} className={`device-card ${checked ? "selected" : ""}`}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <label className="row" style={{ cursor: "pointer" }}>
+                        <input type="checkbox" checked={checked} onChange={() => toggleBatchDevice(d.id)} />
+                        <span className="device-card-title">{d.name}</span>
+                      </label>
+                      <StatusBadge state={d.state} />
+                    </div>
+                    <div className="muted mono">
+                      Mã: {d.id} • Phiên chạy: #{d.generation} • Proxy: {d.networkProfileId || "Trực tiếp"}
+                    </div>
+                    <div
+                      style={{
+                        height: 140,
+                        borderRadius: 12,
+                        background: "linear-gradient(180deg, #eff6ff 0%, #e0edff 100%)",
+                        border: "1px solid #bfdbfe",
+                        display: "grid",
+                        placeItems: "center",
+                        color: "#1e40af",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {d.serial ? `ADB: ${d.serial}` : "Màn hình thu nhỏ (chờ khởi động)"}
+                    </div>
+                    <div className="device-actions-grid">
+                      <button
+                        className="btn btn-success"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceAction(d.id, "start", d.revision), `Đã gửi lệnh bật ${d.name}`)
+                        }
+                      >
+                        <Play size={16} /> Bật
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceAction(d.id, "stop", d.revision), `Đã gửi lệnh tắt ${d.name}`)
+                        }
+                      >
+                        <Square size={16} /> Tắt
+                      </button>
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => {
+                          setSelectedDeviceId(d.id);
+                          setScreen("control");
+                        }}
+                      >
+                        Mở máy
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ĐIỀU KHIỂN NHIỀU MÀN HÌNH CÙNG LÚC */}
+        {screen === "multicontrol" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <div className="multi-toolbar">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="row">
+                  <button
+                    className={`btn btn-lg ${multiSyncEnabled ? "btn-success" : "btn-warn"}`}
+                    onClick={() => setMultiSyncEnabled((v) => !v)}
+                  >
+                    <Layers size={19} />{" "}
+                    {multiSyncEnabled
+                      ? `Đang ĐỒNG BỘ ${multiSelectedIds.length} màn hình`
+                      : "Đồng bộ đang TẮT (chỉ chạm 1 máy)"}
+                  </button>
+                  <button className="btn btn-lg btn-primary" onClick={acquireAllMultiLeases}>
+                    <Lock size={18} /> Giữ quyền tất cả ({multiSelectedIds.length})
+                  </button>
+                  <button className="btn btn-lg" onClick={releaseAllMultiLeases}>
+                    <Unlock size={18} /> Trả quyền tất cả
+                  </button>
+                  <button className="btn btn-lg" onClick={quickCreateFourPhones}>
+                    <Zap size={18} /> Tạo nhanh 4 máy (01→04)
+                  </button>
+                </div>
+                <div className="row">
+                  <button
+                    className="btn"
+                    onClick={() => setMultiSelectedIds(devices.map((d) => d.id))}
+                  >
+                    Chọn hết ({devices.length})
+                  </button>
+                  <button className="btn" onClick={() => setMultiSelectedIds([])}>
+                    Bỏ chọn
+                  </button>
+                  {[2, 3, 4, 6].map((cols) => (
+                    <button
+                      key={cols}
+                      className={`btn ${multiCols === cols ? "btn-primary" : ""}`}
+                      onClick={() => setMultiCols(cols)}
+                    >
+                      {cols} máy/hàng
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <div className="row">
+                  <button
+                    className="btn btn-lg"
+                    onClick={() => broadcastMultiInput({ kind: "key", keyCode: "KEYCODE_BACK" })}
+                  >
+                    <ArrowLeft size={18} /> Quay lại đồng loạt
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() => broadcastMultiInput({ kind: "key", keyCode: "KEYCODE_HOME" })}
+                  >
+                    <Home size={18} /> Home đồng loạt
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() => broadcastMultiInput({ kind: "key", keyCode: "KEYCODE_APP_SWITCH" })}
+                  >
+                    <Layers size={18} /> Đa nhiệm
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() =>
+                      broadcastMultiInput({ kind: "swipe", x: 0.5, y: 0.78, endX: 0.5, endY: 0.22, durationMs: 260 })
+                    }
+                  >
+                    ⬆ Vuốt lên
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() =>
+                      broadcastMultiInput({ kind: "swipe", x: 0.5, y: 0.25, endX: 0.5, endY: 0.78, durationMs: 260 })
+                    }
+                  >
+                    ⬇ Vuốt xuống
+                  </button>
+                </div>
+
+                <div className="row" style={{ flex: 1, minWidth: 320, justifyContent: "flex-end" }}>
+                  <input
+                    className="input"
+                    style={{ maxWidth: 260 }}
+                    value={multiText}
+                    onChange={(e) => setMultiText(e.target.value)}
+                    placeholder="Gõ tiếng Việt gửi tới mọi máy..."
+                  />
+                  <button
+                    className="btn btn-lg btn-primary"
+                    onClick={() => broadcastMultiInput({ kind: "text", text: multiText })}
+                  >
+                    <Send size={18} /> Gửi chữ tới {multiSelectedIds.length} máy
+                  </button>
+                </div>
+              </div>
+
+              {multiResults.length > 0 && (
+                <div className="sync-status-strip">
+                  {multiResults.map((r) => (
+                    <span key={r.deviceId} className={`badge ${r.ok ? "ok" : "warn"}`}>
+                      {r.name}: {r.msg}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="multi-wall-grid"
+              style={{ gridTemplateColumns: `repeat(${multiCols}, minmax(200px, 1fr))` }}
+            >
+              {devices.map((d) => {
+                const isSelected = multiSelectedIds.includes(d.id);
+                const hasLease = Boolean(multiLeases[d.id]?.token);
+                const showRipple = multiRipple && (multiSyncEnabled ? isSelected : false);
+                return (
+                  <div key={d.id} className={`mini-phone-card ${isSelected ? "synced" : ""}`}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <label className="row" style={{ cursor: "pointer", gap: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleMultiDevice(d.id)}
+                        />
+                        <strong style={{ fontSize: 16 }}>{d.name}</strong>
+                      </label>
+                      <StatusBadge state={hasLease ? "READY" : d.state} />
+                    </div>
+
+                    <div
+                      className="mini-phone-screen"
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const x = Number(((e.clientX - rect.left) / rect.width).toFixed(4));
+                        const y = Number(((e.clientY - rect.top) / rect.height).toFixed(4));
+                        void broadcastMultiInput({ kind: "tap", x, y }, d.id);
+                      }}
+                    >
+                      <LivePhoneFeed
+                        deviceId={d.id}
+                        active={Boolean(d.serial) && d.state === "READY"}
+                        intervalMs={900}
+                        refreshTrigger={frameBump}
+                      />
+                      <div className="row screen-overlay-bar" style={{ justifyContent: "space-between" }}>
+                        <span className="mono" style={{ fontWeight: 700 }}>{d.serial || d.id}</span>
+                        <span className="mono">{hasLease ? "🔒 Đã giữ" : "Chỉ xem"}</span>
+                      </div>
+                      {!(d.serial && d.state === "READY") && (
+                        <div style={{ textAlign: "center", color: "#1e3a8a", fontWeight: 600, fontSize: 13 }}>
+                          Chờ bật máy để hiển thị màn hình Android thật
+                        </div>
+                      )}
+                      <div className="screen-overlay-bar mono">
+                        {d.networkProfileId || "Trực tiếp"} • Gen #{d.generation}
+                      </div>
+
+                      {showRipple && (
+                        <span
+                          key={`${d.id}-${multiRipple.ts}`}
+                          className="tap-ripple"
+                          style={{ left: `${multiRipple.x * 100}%`, top: `${multiRipple.y * 100}%` }}
+                        />
+                      )}
+                    </div>
+
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <button
+                        className="btn btn-success"
+                        style={{ flex: 1, minHeight: 38, padding: "6px 10px" }}
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceAction(d.id, "start", d.revision), `Đã gửi lệnh bật ${d.name}`)
+                        }
+                      >
+                        <Play size={14} /> Bật
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ flex: 1, minHeight: 38, padding: "6px 10px" }}
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceAction(d.id, "stop", d.revision), `Đã gửi lệnh tắt ${d.name}`)
+                        }
+                      >
+                        <Square size={14} /> Tắt
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 04 TẠO MÁY */}
+        {screen === "create" && (
+          <div className="card" style={{ maxWidth: 740 }}>
+            <h3>Tạo điện thoại Android ảo độc lập</h3>
+            <div style={{ display: "grid", gap: 14 }}>
+              <label className="field-label">
+                Tên hiển thị (VD: TAKI-01, TAKI-02)
+                <input className="input" value={newDevName} onChange={(e) => setNewDevName(e.target.value)} />
+              </label>
+              <label className="field-label">
+                Mã thiết bị cố định (VD: dev_a, dev_b)
+                <input className="input mono" value={newDevId} onChange={(e) => setNewDevId(e.target.value)} />
+              </label>
+              <label className="field-label">
+                Nền tảng chạy
+                <select className="select" value={newDevProvider} onChange={(e) => setNewDevProvider(e.target.value)}>
+                  <option value="mac-avd">mac-avd (Ưu tiên ARM64 trên Mac M4)</option>
+                  <option value="linux-avd">linux-avd (Linux KVM)</option>
+                  <option value="linux-docker-android">linux-docker-android</option>
+                  <option value="linux-redroid">linux-redroid</option>
+                </select>
+              </label>
+              <label className="field-label">
+                RAM (MB) — Dự kiến dung lượng đĩa: 12 GB độc lập
+                <input
+                  type="number"
+                  className="input"
+                  value={newDevRam}
+                  onChange={(e) => setNewDevRam(Number(e.target.value))}
+                />
+              </label>
+              <label className="field-label">
+                Hồ sơ Proxy (tùy chọn)
+                <select className="select" value={newDevProfile} onChange={(e) => setNewDevProfile(e.target.value)}>
+                  <option value="">Không gắn proxy (Trực tiếp)</option>
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.protocol}://{p.host}:{p.port})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="alert info">
+                Tóm tắt: Tạo máy <strong>{newDevName}</strong> ({newDevId}) trên {newDevProvider}, RAM {newDevRam} MB, thư mục dữ liệu riêng biệt.
+              </div>
+              <div className="row">
+                <button
+                  className="btn btn-lg btn-primary"
+                  onClick={() =>
+                    runWithFeedback(
+                      () =>
+                        api.createDevice({
+                          id: newDevId,
+                          name: newDevName,
+                          provider: newDevProvider,
+                          networkProfileId: newDevProfile || undefined,
+                          spec: { ramMb: newDevRam },
+                        }),
+                      `Đã tạo thiết bị ${newDevName} (${newDevId})`,
+                    )
+                  }
+                >
+                  <PlusCircle size={20} /> Tạo điện thoại ảo ngay
+                </button>
+                <button className="btn btn-lg btn-success" onClick={quickCreatePair}>
+                  <Zap size={20} /> Tạo nhanh cả 2 máy TAKI-01 & TAKI-02
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 05 ĐIỀU KHIỂN */}
+        {screen === "control" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 18 }}>
+              <div className="row">
+                <span style={{ fontWeight: 700 }}>Chọn máy điều khiển:</span>
+                <select
+                  className="select"
+                  style={{ width: 260 }}
+                  value={selectedDevice?.id || ""}
+                  onChange={(e) => {
+                    setSelectedDeviceId(e.target.value);
+                    setActiveLease(null);
+                  }}
+                >
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.id})
+                    </option>
+                  ))}
+                </select>
+                {selectedDevice && <StatusBadge state={selectedDevice.state} />}
+              </div>
+              <StatusBadge state={activeLease?.token ? "READY" : "DEGRADED"} />
+            </div>
+
+            {selectedDevice ? (
+              <div className="row" style={{ alignItems: "flex-start", gap: 24 }}>
+                <div
+                  className="device-screen"
+                  style={{ overflow: "hidden" }}
+                  onClick={(e) => {
+                    if (!activeLease?.token) {
+                      setErrorMsg("Bạn đang ở chế độ Chỉ xem. Bấm nút lớn 'Giữ quyền điều khiển' ở bên phải trước khi chạm.");
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = Number(((e.clientX - rect.left) / rect.width).toFixed(4));
+                    const y = Number(((e.clientY - rect.top) / rect.height).toFixed(4));
+                    runWithFeedback(
+                      async () => {
+                        await api.sendInput(selectedDevice.id, {
+                          leaseToken: activeLease.token,
+                          generation: selectedDevice.generation,
+                          kind: "tap",
+                          x,
+                          y,
+                        });
+                        setFrameBump((b) => b + 1);
+                      },
+                      `Đã gửi chạm (${x}, ${y}) tới ${selectedDevice.name}`,
+                    );
+                  }}
+                >
+                  <LivePhoneFeed
+                    deviceId={selectedDevice.id}
+                    active={Boolean(selectedDevice.serial) && selectedDevice.state === "READY"}
+                    intervalMs={600}
+                    refreshTrigger={frameBump}
+                  />
+                  <div className="row screen-overlay-bar" style={{ justifyContent: "space-between" }}>
+                    <strong style={{ fontSize: 14 }}>{selectedDevice.name}</strong>
+                    <span className="mono">{selectedDevice.serial || "Chưa chạy"}</span>
+                  </div>
+                  {!(selectedDevice.serial && selectedDevice.state === "READY") && (
+                    <div style={{ textAlign: "center", color: "#1e3a8a", fontWeight: 600, padding: "0 12px" }}>
+                      {activeLease?.token
+                        ? "Đang giữ quyền điều khiển — Bật máy để thấy màn hình thật"
+                        : "Chế độ Chỉ xem — Bấm 'Giữ quyền điều khiển' để thao tác"}
+                    </div>
+                  )}
+                  <div className="screen-overlay-bar mono">
+                    Mã: {selectedDevice.id} • Gen #{selectedDevice.generation}
+                  </div>
+                </div>
+
+                <div className="control-panel">
+                  <div className="control-group">
+                    <div className="control-group-title">1. Quyền giữ máy & Nguồn</div>
+                    <div className="row">
+                      <button
+                        className="btn btn-lg btn-primary"
+                        onClick={() =>
+                          runWithFeedback(async () => {
+                            const lease = await api.acquireLease(selectedDevice.id, "operator-mac", "control");
+                            setActiveLease(lease);
+                          }, `Đã giữ quyền điều khiển ${selectedDevice.name}`)
+                        }
+                      >
+                        <Lock size={18} /> Giữ quyền điều khiển
+                      </button>
+                      <button
+                        className="btn btn-lg"
+                        onClick={() =>
+                          runWithFeedback(async () => {
+                            if (activeLease?.id) await api.releaseLease(activeLease.id);
+                            setActiveLease(null);
+                          }, "Đã trả quyền — chuyển sang chế độ chỉ xem")
+                        }
+                      >
+                        <Unlock size={18} /> Chuyển chỉ xem
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="control-group">
+                    <div className="control-group-title">2. Phím điều hướng Android</div>
+                    <div className="row">
+                      <button
+                        className="btn btn-lg"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_BACK",
+                              }),
+                            "Đã bấm phím Quay lại",
+                          )
+                        }
+                      >
+                        <ArrowLeft size={18} /> Quay lại
+                      </button>
+                      <button
+                        className="btn btn-lg"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_HOME",
+                              }),
+                            "Đã bấm Màn hình chính",
+                          )
+                        }
+                      >
+                        <Home size={18} /> Màn hình chính
+                      </button>
+                      <button
+                        className="btn btn-lg"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_APP_SWITCH",
+                              }),
+                            "Đã bấm Đa nhiệm",
+                          )
+                        }
+                      >
+                        <Layers size={18} /> Đa nhiệm
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="control-group">
+                    <div className="control-group-title">3. Nhập văn bản tiếng Việt</div>
+                    <div className="row">
+                      <input
+                        className="input"
+                        style={{ flex: 1 }}
+                        value={controlText}
+                        onChange={(e) => setControlText(e.target.value)}
+                        placeholder="Nhập văn bản tiếng Việt..."
+                      />
+                      <button
+                        className="btn btn-lg btn-primary"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "text",
+                                text: controlText,
+                              }),
+                            `Đã gửi văn bản tiếng Việt tới ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        <Send size={18} /> Gửi chữ
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="control-group">
+                    <div className="control-group-title">4. Lối tắt quản lý máy này</div>
+                    <div className="row">
+                      <button
+                        className="btn btn-warn"
+                        onClick={() =>
+                          runWithFeedback(() => api.probeNetwork(selectedDevice.id), `Đã đo kiểm tra mạng cho ${selectedDevice.name}`)
+                        }
+                      >
+                        <Network size={17} /> Đo mạng máy này
+                      </button>
+                      <button className="btn" onClick={() => setScreen("apps")}>
+                        <FolderUp size={17} /> Cài APK & Tệp
+                      </button>
+                      <button className="btn" onClick={() => setScreen("snapshots")}>
+                        <Archive size={17} /> Tạo bản lưu
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="muted">Chưa có thiết bị nào. Vào mục 02 Tổng quan hoặc 04 Tạo máy để tạo trước.</p>
+            )}
+          </div>
+        )}
+
+        {/* 06 MẠNG & PROXY */}
+        {screen === "network" && (
+          <div className="grid-2">
+            <div className="card">
+              <h3>Tạo hồ sơ Proxy mới</h3>
+              <div style={{ display: "grid", gap: 12 }}>
+                <label className="field-label">
+                  Tên hồ sơ
+                  <input className="input" value={netName} onChange={(e) => setNetName(e.target.value)} />
+                </label>
+                <label className="field-label">
+                  Giao thức
+                  <select className="select" value={netProtocol} onChange={(e) => setNetProtocol(e.target.value)}>
+                    <option value="http">HTTP</option>
+                    <option value="https">HTTPS</option>
+                    <option value="socks5">SOCKS5 (qua GOST loopback)</option>
+                    <option value="direct">Trực tiếp</option>
+                  </select>
+                </label>
+                <div className="row">
+                  <label className="field-label" style={{ flex: 2 }}>
+                    Máy chủ (Host)
+                    <input className="input" value={netHost} onChange={(e) => setNetHost(e.target.value)} />
+                  </label>
+                  <label className="field-label" style={{ flex: 1 }}>
+                    Cổng (Port)
+                    <input className="input" type="number" value={netPort} onChange={(e) => setNetPort(Number(e.target.value))} />
+                  </label>
+                </div>
+                <div className="row">
+                  <input className="input" style={{ flex: 1 }} placeholder="Tài khoản (lưu Keychain)" value={netUser} onChange={(e) => setNetUser(e.target.value)} />
+                  <input className="input" style={{ flex: 1 }} type="password" placeholder="Mật khẩu (không lưu DB)" value={netPass} onChange={(e) => setNetPass(e.target.value)} />
+                </div>
+                <button
+                  className="btn btn-lg btn-primary"
+                  onClick={() =>
+                    runWithFeedback(
+                      () =>
+                        api.createNetworkProfile({
+                          name: netName,
+                          protocol: netProtocol,
+                          host: netHost,
+                          port: netPort,
+                          username: netUser || undefined,
+                          password: netPass || undefined,
+                        }),
+                      "Đã lưu hồ sơ Proxy mới (bí mật được bảo vệ trong kho riêng)",
+                    )
+                  }
+                >
+                  Lưu hồ sơ Proxy
+                </button>
+              </div>
+            </div>
+
+            <div className="card">
+              <h3>Kiểm chứng đường truyền gần nhất ({probes.length})</h3>
+              <div className="row" style={{ marginBottom: 14 }}>
+                {devices.map((d) => (
+                  <button
+                    key={d.id}
+                    className="btn btn-warn"
+                    onClick={() => runWithFeedback(() => api.probeNetwork(d.id), `Đã đo kiểm tra proxy cho ${d.name}`)}
+                  >
+                    <Network size={16} /> Đo {d.name}
+                  </button>
+                ))}
+              </div>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Máy</th>
+                    <th>Proxy</th>
+                    <th>Kết quả</th>
+                    <th>IP quan sát</th>
+                    <th>HTTP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {probes.slice(0, 8).map((p, idx) => (
+                    <tr key={idx}>
+                      <td className="mono">{p.deviceId}</td>
+                      <td className="mono">{p.profileId || "direct"}</td>
+                      <td>
+                        <StatusBadge state={p.ok ? "ok" : "FAILED"} />
+                      </td>
+                      <td className="mono">{p.observedIp || "-"}</td>
+                      <td className="mono">{p.protocols?.http}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 07 ỨNG DỤNG & TỆP */}
+        {screen === "apps" && (
+          <div className="grid-2">
+            <div className="card">
+              <h3>Quản lý ứng dụng APK (Máy đích: {selectedDevice?.name || "Chưa chọn"})</h3>
+              <div style={{ display: "grid", gap: 12 }}>
+                <label className="field-label">
+                  Đường dẫn tệp APK trên máy chủ
+                  <input className="input mono" value={apkPath} onChange={(e) => setApkPath(e.target.value)} />
+                </label>
+                <label className="field-label">
+                  Tên gói ứng dụng (packageName)
+                  <input className="input mono" value={pkgName} onChange={(e) => setPkgName(e.target.value)} />
+                </label>
+                <div className="row">
+                  <button
+                    className="btn btn-lg btn-primary"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(
+                        () => api.appAction(selectedDevice.id, { action: "install", apkPath }),
+                        `Đã cài APK lên ${selectedDevice.name}`,
+                      )
+                    }
+                  >
+                    Cài APK
+                  </button>
+                  <button
+                    className="btn btn-lg btn-success"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(
+                        () => api.appAction(selectedDevice.id, { action: "launch", packageName: pkgName }),
+                        `Đã mở ${pkgName} trên ${selectedDevice.name}`,
+                      )
+                    }
+                  >
+                    Mở ứng dụng
+                  </button>
+                  <button
+                    className="btn btn-lg btn-danger"
+                    disabled={!selectedDevice}
+                    onClick={() => {
+                      if (!selectedDevice) return;
+                      if (!window.confirm(`Xác nhận gỡ '${pkgName}' cùng toàn bộ dữ liệu trên ${selectedDevice.name}?`)) return;
+                      void runWithFeedback(
+                        () =>
+                          api.appAction(selectedDevice.id, {
+                            action: "uninstall",
+                            packageName: pkgName,
+                            confirmDataLoss: true,
+                          }),
+                        `Đã gỡ ${pkgName} khỏi ${selectedDevice.name}`,
+                      );
+                    }}
+                  >
+                    Gỡ ứng dụng
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h3>Truyền tệp & Đồng bộ Clipboard chủ động</h3>
+              <div style={{ display: "grid", gap: 12 }}>
+                <label className="field-label">
+                  Tệp cục bộ (máy chủ)
+                  <input className="input mono" value={fileLocalPath} onChange={(e) => setFileLocalPath(e.target.value)} />
+                </label>
+                <label className="field-label">
+                  Đường dẫn trên Android (/sdcard/Download/ hoặc /data/local/tmp/taki/)
+                  <input className="input mono" value={fileRemotePath} onChange={(e) => setFileRemotePath(e.target.value)} />
+                </label>
+                <div className="row">
+                  <button
+                    className="btn btn-lg btn-primary"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(
+                        () =>
+                          api.transferFile(selectedDevice.id, {
+                            direction: "push",
+                            localPath: fileLocalPath,
+                            remotePath: fileRemotePath,
+                          }),
+                        `Đã tải tệp lên ${selectedDevice.name}`,
+                      )
+                    }
+                  >
+                    Tải lên máy ảo
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(
+                        () =>
+                          api.transferFile(selectedDevice.id, {
+                            direction: "pull",
+                            localPath: fileLocalPath,
+                            remotePath: fileRemotePath,
+                          }),
+                        `Đã tải tệp xuống từ ${selectedDevice.name}`,
+                      )
+                    }
+                  >
+                    Tải xuống máy chủ
+                  </button>
+                </div>
+                <div className="row" style={{ marginTop: 6 }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1 }}
+                    value={clipboardText}
+                    onChange={(e) => setClipboardText(e.target.value)}
+                    placeholder="Nội dung đồng bộ Clipboard..."
+                  />
+                  <button
+                    className="btn btn-lg btn-warn"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(
+                        () => api.syncClipboard(selectedDevice.id, clipboardText),
+                        `Đã đồng bộ Clipboard tới ${selectedDevice.name}`,
+                      )
+                    }
+                  >
+                    Đồng bộ Clipboard
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 08 SAO LƯU */}
+        {screen === "snapshots" && (
+          <div className="card">
+            <h3>Bản lưu (Snapshot) có mã kiểm tra SHA-256</h3>
+            <div className="row" style={{ marginBottom: 16 }}>
+              <input className="input" style={{ maxWidth: 280 }} value={snapName} onChange={(e) => setSnapName(e.target.value)} />
+              <button
+                className="btn btn-lg btn-primary"
+                disabled={!selectedDevice}
+                onClick={() =>
+                  selectedDevice &&
+                  runWithFeedback(
+                    () => api.createSnapshot(selectedDevice.id, snapName),
+                    `Đã tạo bản lưu '${snapName}' cho ${selectedDevice.name}`,
+                  )
+                }
+              >
+                <Archive size={18} /> Tạo bản lưu cho {selectedDevice?.name || "..."}
+              </button>
+            </div>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Tên bản lưu</th>
+                  <th>Máy nguồn</th>
+                  <th>Ảnh hệ thống</th>
+                  <th>SHA-256</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshots.map((s) => (
+                  <tr key={s.id}>
+                    <td><strong>{s.name}</strong></td>
+                    <td className="mono">{s.deviceId}</td>
+                    <td className="mono">{s.systemImageVersion}</td>
+                    <td className="mono">{s.checksum.slice(0, 14)}…</td>
+                    <td className="row">
+                      <button
+                        className="btn btn-primary"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.restoreSnapshot(s.id, s.deviceId),
+                            `Đã phục hồi bản lưu '${s.name}' (có tự sao lưu dự phòng)`,
+                          )
+                        }
+                      >
+                        Phục hồi
+                      </button>
+                      <button
+                        className="btn btn-danger"
+                        onClick={() => runWithFeedback(() => api.deleteSnapshot(s.id), "Đã xóa bản lưu")}
+                      >
+                        Xóa
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 09 KỊCH BẢN */}
+        {screen === "scripts" && (
+          <div style={{ display: "grid", gap: 18 }}>
+            <div className="card">
+              <h3>Soạn kịch bản kiểm thử tự động</h3>
+              <div className="row" style={{ marginBottom: 14 }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: 340 }}
+                  value={scriptName}
+                  onChange={(e) => setScriptName(e.target.value)}
+                  placeholder="Tên kịch bản..."
+                />
+                <button
+                  className="btn btn-lg"
+                  onClick={() => setScriptSteps((prev) => [...prev, { op: "tap", target: "increment" }])}
+                >
+                  + Thêm bước
+                </button>
+                <button
+                  className="btn btn-lg btn-primary"
+                  disabled={!selectedDevice}
+                  onClick={() =>
+                    selectedDevice &&
+                    runWithFeedback(
+                      () =>
+                        api.createRun(scriptName, {
+                          deviceId: selectedDevice.id,
+                          maxSteps: Math.max(scriptSteps.length + 2, 12),
+                          timeoutSec: 90,
+                          allowedPackages: ["vn.taki.sampleapp"],
+                          steps: scriptSteps,
+                        }),
+                      `Đã gửi kịch bản '${scriptName}' cho ${selectedDevice.name}`,
+                    )
+                  }
+                >
+                  <Play size={18} /> Chạy trên {selectedDevice?.name || "..."}
+                </button>
+              </div>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Thao tác (op)</th>
+                    <th>Đích (target)</th>
+                    <th>Giá trị (value)</th>
+                    <th>Xóa</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {scriptSteps.map((st, idx) => (
+                    <tr key={idx}>
+                      <td><strong>{idx + 1}</strong></td>
+                      <td>
+                        <select
+                          className="select"
+                          value={st.op}
+                          onChange={(e) =>
+                            setScriptSteps((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, op: e.target.value } : item)),
+                            )
+                          }
+                        >
+                          {["launchApp", "relaunchApp", "assertText", "assertNotEmpty", "tap", "inputText", "wait", "pressKey"].map(
+                            (op) => (
+                              <option key={op} value={op}>{op}</option>
+                            ),
+                          )}
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          className="input mono"
+                          value={st.target || ""}
+                          onChange={(e) =>
+                            setScriptSteps((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, target: e.target.value } : item)),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="input"
+                          value={st.value || ""}
+                          onChange={(e) =>
+                            setScriptSteps((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <button className="btn btn-danger" onClick={() => setScriptSteps((prev) => prev.filter((_, i) => i !== idx))}>
+                          Xóa
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="card">
+              <h3>Danh sách tác vụ đã chạy ({jobs.length})</h3>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Mã tác vụ</th>
+                    <th>Máy</th>
+                    <th>Loại</th>
+                    <th>Trạng thái</th>
+                    <th>Lỗi</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((j) => (
+                    <tr key={j.id}>
+                      <td className="mono">{j.id}</td>
+                      <td className="mono">{j.deviceId || "-"}</td>
+                      <td className="mono">{j.type}</td>
+                      <td><StatusBadge state={j.state} /></td>
+                      <td className="muted">{j.error || "-"}</td>
+                      <td>
+                        {(j.state === "queued" || j.state === "running") && (
+                          <button
+                            className="btn btn-danger"
+                            onClick={() => runWithFeedback(() => api.cancelJob(j.id), `Đã hủy tác vụ ${j.id}`)}
+                          >
+                            Dừng ngay
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 10 TRỢ LÝ AI */}
+        {screen === "ai" && (
+          <div className="card">
+            <h3>Trợ lý AI tiếng Việt (Mặc định tắt AI từ xa • Duyệt kế hoạch trước khi chạy)</h3>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+            />
+            <div className="row" style={{ marginTop: 14 }}>
+              <button
+                className="btn btn-lg btn-primary"
+                onClick={() =>
+                  runWithFeedback(async () => {
+                    const res = await api.buildAiPlan(aiPrompt);
+                    setAiProposal(res);
+                  }, "Đã lập kế hoạch kiểm thử có cấu trúc — vui lòng duyệt trước khi chạy")
+                }
+              >
+                <Bot size={20} /> Lập kế hoạch & Xem dữ liệu gửi
+              </button>
+              {aiProposal && (
+                <button
+                  className="btn btn-lg btn-success"
+                  onClick={() =>
+                    runWithFeedback(
+                      () => api.createRun("AI Plan Run", aiProposal.plan),
+                      "Đã duyệt và đưa kế hoạch vào hàng đợi chạy",
+                    )
+                  }
+                >
+                  <Play size={20} /> Duyệt & Chạy kế hoạch
+                </button>
+              )}
+            </div>
+            {aiProposal && (
+              <div style={{ marginTop: 16 }}>
+                <div className="alert info">{aiProposal.warnings.join(" ")}</div>
+                <pre className="card mono" style={{ overflowX: "auto", marginTop: 12, background: "#f8fafc" }}>
+                  {JSON.stringify(aiProposal.plan, null, 2)}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 11 BÁO CÁO */}
+        {screen === "reports" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 14 }}>
+              <h3>Nhật ký kiểm toán & Báo cáo (đã che bí mật)</h3>
+              <button
+                className="btn btn-lg btn-primary"
+                onClick={async () => {
+                  const csv = await api.listAudit("csv");
+                  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "taki-audit-report.csv";
+                  a.click();
+                }}
+              >
+                Xuất CSV đã che bí mật
+              </button>
+            </div>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Thời điểm (UTC)</th>
+                  <th>Tác nhân</th>
+                  <th>Hành động</th>
+                  <th>Đối tượng</th>
+                  <th>Kết quả</th>
+                  <th>RequestId</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditLogs.slice(0, 30).map((a) => (
+                  <tr key={a.id}>
+                    <td className="mono">{a.createdAt}</td>
+                    <td>{a.actor}</td>
+                    <td className="mono">{a.action}</td>
+                    <td className="mono">{a.target}</td>
+                    <td><StatusBadge state={a.outcome} /></td>
+                    <td className="mono">{a.requestId}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 12 MÁY CHỦ */}
+        {screen === "workers" && (
+          <div className="card">
+            <h3>Cụm máy chủ Worker ({workers.length})</h3>
+            {workers.length === 0 ? (
+              <p className="muted">Chưa có worker nào đăng ký. Chạy `pnpm dev:worker` trên Mac hoặc Linux.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Worker ID</th>
+                    <th>Nền tảng</th>
+                    <th>Trạng thái</th>
+                    <th>CPU / RAM trống</th>
+                    <th>Giới hạn máy</th>
+                    <th>Điều khiển</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {workers.map((w) => (
+                    <tr key={w.id}>
+                      <td className="mono">{w.id}</td>
+                      <td className="mono">{w.platform}</td>
+                      <td><StatusBadge state={w.draining ? "DEGRADED" : w.status} /></td>
+                      <td>{w.cpuCores} core • {w.ramAvailableMb} / {w.ramTotalMb} MB</td>
+                      <td>{w.maxDevices}</td>
+                      <td>
+                        <button
+                          className={`btn ${w.draining ? "btn-success" : "btn-warn"}`}
+                          onClick={() =>
+                            runWithFeedback(
+                              () => api.drainWorker(w.id, !w.draining),
+                              w.draining ? "Đã mở nhận máy mới" : "Đã tạm ngừng nhận máy mới",
+                            )
+                          }
+                        >
+                          {w.draining ? "Mở lại nhận máy" : "Tạm ngừng nhận máy"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {/* 01 THIẾT LẬP */}
+        {screen === "setup" && (
+          <div className="card">
+            <h3>Kiểm tra môi trường Android SDK & công cụ cục bộ</h3>
+            <div className="row" style={{ marginBottom: 16 }}>
+              <input
+                className="input"
+                style={{ maxWidth: 440 }}
+                placeholder="Đường dẫn ANDROID_HOME tùy chọn (vd: ~/Library/Android/sdk)"
+                value={sdkOverride}
+                onChange={(e) => setSdkOverride(e.target.value)}
+              />
+              <button className="btn btn-lg btn-primary" onClick={refreshAll}>
+                Quét lại môi trường
+              </button>
+            </div>
+            {envReport ? (
+              <>
+                <div className="row" style={{ marginBottom: 14 }}>
+                  <StatusBadge state={envReport.readyForMacAvd ? "READY" : "ERROR"} />
+                  <span className="muted">
+                    Hệ điều hành: {envReport.platform} ({envReport.arch}) • RAM: {envReport.totalMemoryGb} GB • Ổ trống:{" "}
+                    {envReport.freeDiskGb ?? "?"} GB
+                  </span>
+                </div>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Công cụ</th>
+                      <th>Trạng thái</th>
+                      <th>Đường dẫn / Phiên bản</th>
+                      <th>Hướng dẫn khắc phục</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {envReport.tools.map((t: any) => (
+                      <tr key={t.name}>
+                        <td className="mono">{t.name}</td>
+                        <td><StatusBadge state={t.found ? "ok" : "ERROR"} /></td>
+                        <td className="mono">{t.found ? `${t.path} (${t.version || "ok"})` : "Chưa cài"}</td>
+                        <td>{t.found ? "Đạt yêu cầu" : t.remediation}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            ) : (
+              <p className="muted">Đang quét môi trường...</p>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

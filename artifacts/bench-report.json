@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-12-17T04:06:07.015Z",
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpus": 18,
+    "totalMemoryGb": 64
+  },
+  "controlPlaneRoutingBench": {
+    "operations": 1000,
+    "misroutedCount": 0,
+    "p50Ms": 0.016,
+    "p95Ms": 0.135,
+    "p99Ms": 0.223,
+    "maxMs": 0.407,
+    "passedZeroMisrouting": true
+  },
+  "realAvdConcurrencyBench": {
+    "status": "BLOCKED",
+    "reason": "Máy hiện tại chưa cài Android SDK / emulator / ARM64 system-image nên chưa chạy đo 1, 2, 4, 6 AVD thật.",
+    "targetMetric": "p95 < 250 ms trong cấu hình 2 AVD thật"
+  }
+}

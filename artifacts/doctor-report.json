@@ -1,0 +1,61 @@
+{
+  "checkedAt": "2026-12-17T04:54:22.961Z",
+  "platform": "darwin",
+  "arch": "arm64",
+  "totalMemoryGb": 64,
+  "freeDiskGb": 14.45,
+  "androidSdkRoot": "/Users/nguyenkiem/Library/Android/sdk",
+  "systemImages": [
+    "system-images;android-34;google_apis;arm64-v8a"
+  ],
+  "avds": [],
+  "accelCheck": {
+    "ok": true,
+    "output": "accel:\n0\nHypervisor.Framework OS X Version 26.5\naccel"
+  },
+  "tools": [
+    {
+      "name": "adb",
+      "found": true,
+      "path": "/Users/nguyenkiem/Library/Android/sdk/platform-tools/adb",
+      "version": "Android Debug Bridge version 1.0.41",
+      "remediation": "Cài Android Platform-Tools qua Android Studio SDK Manager hoặc `brew install --cask android-platform-tools`."
+    },
+    {
+      "name": "emulator",
+      "found": true,
+      "path": "/Users/nguyenkiem/Library/Android/sdk/emulator/emulator",
+      "version": null,
+      "remediation": "Cài Android Emulator qua Android Studio SDK Manager và xuất ANDROID_HOME=$HOME/Library/Android/sdk."
+    },
+    {
+      "name": "avdmanager",
+      "found": true,
+      "path": "/opt/homebrew/bin/avdmanager",
+      "version": null,
+      "remediation": "Cài Android SDK Command-line Tools (latest) qua SDK Manager hoặc `brew install --cask android-commandlinetools`."
+    },
+    {
+      "name": "scrcpy",
+      "found": true,
+      "path": "/opt/homebrew/bin/scrcpy",
+      "version": "scrcpy 5.1 <https://github.com/Genymobile/scrcpy>",
+      "remediation": "Cài scrcpy bằng `brew install scrcpy` (macOS) hoặc `apt install scrcpy` (Linux)."
+    },
+    {
+      "name": "gost",
+      "found": true,
+      "path": "/opt/homebrew/bin/gost",
+      "version": "gost 3.3.3 (go1.27.3 darwin/arm64)",
+      "remediation": "Tùy chọn cho SOCKS5/xác thực: cài GOST v3 bằng `brew install gost`."
+    },
+    {
+      "name": "appium",
+      "found": false,
+      "path": null,
+      "version": null,
+      "remediation": "Tùy chọn cho kiểm thử tự động Mục 10: `npm i -g appium && appium driver install uiautomator2`."
+    }
+  ],
+  "readyForMacAvd": true
+}

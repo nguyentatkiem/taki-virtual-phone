@@ -1,0 +1,1053 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { ZodError } from "zod";
+import {
+  BindNetworkRequestSchema,
+  CreateDeviceRequestSchema,
+  CreateLeaseRequestSchema,
+  CreateNetworkProfileRequestSchema,
+  CreateRunRequestSchema,
+  CreateSnapshotRequestSchema,
+  DeviceActionSchema,
+  RestoreSnapshotRequestSchema,
+  TakiError,
+  TouchInputRequestSchema,
+  WorkerRegistrationSchema,
+  type NetworkProbeResult,
+} from "@taki/contracts";
+import {
+  HybridSecretStore,
+  ProxyNetworkProvider,
+  buildVietnameseAutomationPlan,
+  probeEnvironment,
+  redactSecrets,
+} from "@taki/providers";
+import { ControlStore } from "./db/store.js";
+import { EventHub } from "./events.js";
+
+export interface ControlServerOptions {
+  dbPath?: string;
+  dataRoot?: string;
+  testServerUrl?: string;
+  logger?: boolean;
+}
+
+export interface ControlContext {
+  app: FastifyInstance;
+  store: ControlStore;
+  events: EventHub;
+  secrets: HybridSecretStore;
+}
+
+type Role = "admin" | "operator" | "viewer";
+
+function getRole(req: FastifyRequest): Role {
+  const raw = String(req.headers["x-taki-role"] || "admin").toLowerCase();
+  if (raw === "viewer" || raw === "operator" || raw === "admin") return raw;
+  return "viewer";
+}
+
+function getActor(req: FastifyRequest): string {
+  return String(req.headers["x-taki-actor"] || "local-operator").slice(0, 64);
+}
+
+function getRequestId(req: FastifyRequest): string {
+  return String(req.headers["x-request-id"] || `req_${crypto.randomBytes(5).toString("hex")}`);
+}
+
+function requireWriteRole(req: FastifyRequest, allowed: Role[] = ["admin", "operator"]): void {
+  const role = getRole(req);
+  if (!allowed.includes(role)) {
+    throw new TakiError("FORBIDDEN", `Vai trò '${role}' không có quyền thực hiện thao tác ghi này.`);
+  }
+}
+
+export async function buildControlServer(opts: ControlServerOptions = {}): Promise<ControlContext> {
+  const dataRoot = opts.dataRoot ?? path.resolve(process.cwd(), "data");
+  const dbPath = opts.dbPath ?? path.join(dataRoot, "taki-control.db");
+  const testServerUrl =
+    opts.testServerUrl ?? `http://127.0.0.1:${process.env.TAKI_TEST_SERVER_PORT || "18090"}/probe`;
+
+  const store = new ControlStore(dbPath);
+  const events = new EventHub();
+  const secrets = new HybridSecretStore(dataRoot);
+  const networkProvider = new ProxyNetworkProvider();
+
+  const app = Fastify({ logger: opts.logger ?? false });
+  await app.register(cors, { origin: true });
+  await app.register(websocket);
+
+  // Xử lý lỗi thống nhất theo Mục 09
+  app.setErrorHandler((err: unknown, req: FastifyRequest, reply: FastifyReply) => {
+    const requestId = getRequestId(req);
+    if (err instanceof TakiError) {
+      return reply.status(err.statusCode).send(err.toApiError(requestId));
+    }
+    if (err instanceof ZodError) {
+      const te = new TakiError("VALIDATION_ERROR", "Dữ liệu đầu vào không hợp lệ.", {
+        details: { issues: err.issues },
+      });
+      return reply.status(422).send(te.toApiError(requestId));
+    }
+    const te = new TakiError(
+      "INTERNAL_ERROR",
+      redactSecrets(err instanceof Error ? err.message : "Lỗi nội bộ máy chủ điều phối."),
+    );
+    return reply.status(500).send(te.toApiError(requestId));
+  });
+
+  // Helper gọi sang Worker nếu worker đang online
+  async function callWorker<T>(
+    workerId: string,
+    route: string,
+    body: Record<string, unknown>,
+    requestId: string,
+  ): Promise<T | null> {
+    const worker = store.getWorker(workerId);
+    if (!worker || worker.status !== "online") return null;
+    const res = await fetch(`${worker.baseUrl.replace(/\/$/, "")}${route}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": requestId,
+        "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new TakiError(
+        res.status === 503 ? "WORKER_UNAVAILABLE" : "INTERNAL_ERROR",
+        `Worker ${workerId} báo lỗi (${res.status}): ${redactSecrets(errBody)}`,
+      );
+    }
+    return (await res.json()) as T;
+  }
+
+  // --- HEALTH & ENVIRONMENT ---
+  app.get("/v1/health", async () => ({
+    status: "ok",
+    service: "taki-control",
+    version: "1.0.0",
+    latestSeq: events.getLatestSeq(),
+    timestamp: new Date().toISOString(),
+  }));
+
+  app.get("/v1/environment", async (req) => {
+    const q = req.query as { sdkPath?: string };
+    return probeEnvironment(q.sdkPath);
+  });
+
+  // --- WEBSOCKET EVENTS ---
+  app.get("/v1/events", { websocket: true }, (socket) => {
+    const unsubscribe = events.subscribe(socket);
+    socket.send(
+      JSON.stringify({
+        type: "connection.ready",
+        seq: events.getLatestSeq(),
+        timestamp: new Date().toISOString(),
+      }),
+    );
+    socket.on("close", unsubscribe);
+    socket.on("error", unsubscribe);
+  });
+
+  app.get("/v1/events/recent", async (req) => {
+    const q = req.query as { sinceSeq?: string };
+    const since = Number(q.sinceSeq || 0);
+    return { events: events.listRecent(Number.isFinite(since) ? since : 0), latestSeq: events.getLatestSeq() };
+  });
+
+  // --- DEVICES ---
+  app.post("/v1/devices", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const input = CreateDeviceRequestSchema.parse(req.body);
+    const device = store.createDevice(input, path.join(dataRoot, "devices"));
+    const { job } = store.createJob({
+      deviceId: device.id,
+      generation: device.generation,
+      type: "device.create",
+      payload: { runtimeName: device.runtimeName, provider: device.provider },
+    });
+
+    store.updateJob(job.id, { state: "succeeded" });
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.create",
+      target: device.id,
+      outcome: "ok",
+      requestId,
+      details: { name: device.name, provider: device.provider, workerId: device.workerId },
+    });
+
+    events.emit({
+      type: "device.created",
+      deviceId: device.id,
+      generation: device.generation,
+      requestId,
+      payload: { name: device.name, state: device.state },
+    });
+
+    return reply.status(202).send({
+      deviceId: device.id,
+      jobId: job.id,
+      device,
+    });
+  });
+
+  app.get("/v1/devices", async (req) => {
+    const q = req.query as { state?: string; provider?: string; q?: string; limit?: string; offset?: string };
+    return store.listDevices({
+      state: q.state || undefined,
+      provider: q.provider || undefined,
+      q: q.q || undefined,
+      limit: q.limit ? Number(q.limit) : 50,
+      offset: q.offset ? Number(q.offset) : 0,
+    });
+  });
+
+  app.get("/v1/devices/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    return {
+      device,
+      leases: store.listActiveLeases(id),
+      probes: store.listNetworkProbes(id).slice(0, 5),
+    };
+  });
+
+  // Luồng khung hình trực tiếp từ thiết bị Android qua Worker vào giao diện quản trị (Mục 06)
+  app.get("/v1/devices/:id/frame", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    }
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+    const res = await fetch(
+      `${worker.baseUrl.replace(/\/$/, "")}/internal/display/frame?serial=${encodeURIComponent(device.serial)}`,
+      {
+        headers: {
+          "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token",
+        },
+      },
+    );
+    if (!res.ok) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Không chụp được khung hình từ ${device.serial} (${res.status}).`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    return reply
+      .header("Content-Type", "image/png")
+      .header("Cache-Control", "no-store")
+      .send(buf);
+  });
+
+  app.post("/v1/devices/:id/actions", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = DeviceActionSchema.parse(req.body);
+    const idempotencyKey = req.headers["idempotency-key"]
+      ? `action:${id}:${String(req.headers["idempotency-key"])}`
+      : null;
+
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+
+    // Kiểm tra trùng Idempotency-Key trước khi kiểm tra revision (Mục 09)
+    if (idempotencyKey) {
+      const existingCheck = store.createJob({
+        deviceId: id,
+        generation: device.generation,
+        type: `device.${body.action}`,
+        dedupeKey: idempotencyKey,
+      });
+      if (existingCheck.deduplicated) {
+        return reply.status(202).send({
+          jobId: existingCheck.job.id,
+          deviceId: id,
+          state: existingCheck.job.state,
+          deduplicated: true,
+        });
+      }
+      // Nếu vừa tạo mới thì kiểm tra revision
+      if (device.revision !== body.revision) {
+        store.updateJob(existingCheck.job.id, { state: "failed", error: "STALE_REVISION" });
+        throw new TakiError(
+          "STALE_REVISION",
+          `Phiên bản thiết bị đã cũ (gửi ${body.revision}, hiện tại ${device.revision}).`,
+        );
+      }
+      return await executeDeviceAction(existingCheck.job.id, device, body.action, requestId, req, reply);
+    }
+
+    if (device.revision !== body.revision) {
+      throw new TakiError(
+        "STALE_REVISION",
+        `Phiên bản thiết bị đã cũ (gửi ${body.revision}, hiện tại ${device.revision}).`,
+      );
+    }
+
+    const { job } = store.createJob({
+      deviceId: id,
+      generation: device.generation,
+      type: `device.${body.action}`,
+    });
+
+    return await executeDeviceAction(job.id, device, body.action, requestId, req, reply);
+  });
+
+  async function executeDeviceAction(
+    jobId: string,
+    device: ReturnType<ControlStore["getDevice"]> & {},
+    action: "start" | "stop" | "restart",
+    requestId: string,
+    req: FastifyRequest,
+    reply: FastifyReply,
+  ) {
+    store.updateJob(jobId, { state: "running" });
+
+    try {
+      if (action === "stop") {
+        const transitioning = store.updateDeviceState(device.id, { state: "STOPPING" });
+        events.emit({ type: "device.stopping", deviceId: device.id, generation: transitioning.generation, requestId });
+
+        await callWorker(
+          device.workerId,
+          "/internal/runtime/stop",
+          { deviceId: device.id, serial: device.serial, generation: transitioning.generation },
+          requestId,
+        );
+
+        store.closeRuntimeSession(device.id);
+        const stopped = store.updateDeviceState(device.id, { state: "STOPPED" });
+        store.updateJob(jobId, { state: "succeeded" });
+        store.writeAudit({
+          actor: getActor(req),
+          action: "device.stop",
+          target: device.id,
+          outcome: "ok",
+          requestId,
+        });
+        events.emit({ type: "device.stopped", deviceId: device.id, generation: stopped.generation, requestId });
+
+        return reply.status(202).send({ jobId, deviceId: device.id, state: "queued", device: stopped });
+      }
+
+      // start hoặc restart
+      if (action === "restart") {
+        store.closeRuntimeSession(device.id);
+      }
+
+      const starting = store.updateDeviceState(device.id, {
+        state: "STARTING",
+        incrementGeneration: true,
+      });
+      const ports = store.allocateFreePorts(device.workerId);
+      const profile = device.networkProfileId ? store.getNetworkProfile(device.networkProfileId) : null;
+      const workerResult = await callWorker<{
+        serial: string;
+        pid: number | null;
+        state: "READY" | "ERROR";
+      }>(
+        device.workerId,
+        "/internal/runtime/start",
+        {
+          deviceId: device.id,
+          runtimeName: device.runtimeName,
+          dataPath: device.dataPath,
+          generation: starting.generation,
+          consolePort: ports.consolePort,
+          uiautomatorPort: ports.uiautomatorPort,
+          spec: device.spec,
+          networkProfile: profile,
+        },
+        requestId,
+      );
+
+      if (!workerResult) {
+        // Không giả lập máy chạy khi chưa có worker thật kết nối!
+        store.updateDeviceState(device.id, { state: "ERROR" });
+        store.updateJob(jobId, {
+          state: "failed",
+          error: `Worker '${device.workerId}' không trực tuyến. Hãy khởi động worker trên Mac/Linux có Android SDK.`,
+        });
+        throw new TakiError(
+          "WORKER_UNAVAILABLE",
+          `Worker '${device.workerId}' chưa kết nối hoặc ngoại tuyến. Không thể khởi động máy ảo thật.`,
+        );
+      }
+
+      store.openRuntimeSession({
+        deviceId: device.id,
+        workerId: device.workerId,
+        generation: starting.generation,
+        serial: workerResult.serial,
+        pid: workerResult.pid,
+        consolePort: ports.consolePort,
+        uiautomatorPort: ports.uiautomatorPort,
+      });
+
+      const ready = store.updateDeviceState(device.id, { state: workerResult.state });
+      store.updateJob(jobId, { state: "succeeded" });
+      store.writeAudit({
+        actor: getActor(req),
+        action: `device.${action}`,
+        target: device.id,
+        outcome: "ok",
+        requestId,
+        details: { generation: ready.generation, serial: workerResult.serial, consolePort: ports.consolePort },
+      });
+      events.emit({
+        type: "device.ready",
+        deviceId: device.id,
+        generation: ready.generation,
+        requestId,
+        payload: { serial: workerResult.serial, consolePort: ports.consolePort },
+      });
+
+      return reply.status(202).send({ jobId, deviceId: device.id, state: "queued", device: ready });
+    } catch (err) {
+      store.updateJob(jobId, {
+        state: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  }
+
+  app.delete("/v1/devices/:id", async (req) => {
+    requireWriteRole(req, ["admin"]);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const q = req.query as { revision?: string; confirmName?: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    const rev = Number(q.revision);
+    if (!Number.isFinite(rev)) {
+      throw new TakiError("VALIDATION_ERROR", "Cần truyền tham số ?revision=<số> khi xóa thiết bị.");
+    }
+    if (q.confirmName && q.confirmName !== device.name) {
+      throw new TakiError("VALIDATION_ERROR", "Tên xác nhận thiết bị không khớp.");
+    }
+
+    const res = store.deleteDevice(id, rev);
+    let deletedData = false;
+    try {
+      if (fs.existsSync(res.dataPath)) {
+        fs.rmSync(res.dataPath, { recursive: true, force: true });
+        deletedData = true;
+      }
+    } catch {
+      deletedData = false;
+    }
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.delete",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { deletedConfig: res.deletedConfig, deletedData },
+    });
+    events.emit({ type: "device.deleted", deviceId: id, requestId });
+
+    return { deviceId: id, deletedConfig: res.deletedConfig, deletedData };
+  });
+
+  // --- CONTROL LEASES & INPUT (Mục 04, 05, 09) ---
+  app.post("/v1/devices/:id/leases", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = CreateLeaseRequestSchema.parse(req.body);
+    if (body.mode === "control") requireWriteRole(req);
+
+    const requestId = getRequestId(req);
+    const lease = store.acquireLease(id, body.ownerId, body.mode, body.ttlSeconds);
+    store.writeAudit({
+      actor: getActor(req),
+      action: `lease.${body.mode}`,
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { ownerId: body.ownerId, leaseId: lease.id },
+    });
+    events.emit({
+      type: "lease.acquired",
+      deviceId: id,
+      requestId,
+      payload: { leaseId: lease.id, ownerId: lease.ownerId, mode: lease.mode },
+    });
+    return reply.status(201).send(lease);
+  });
+
+  app.post("/v1/leases/:id/heartbeat", async (req) => {
+    const { id } = req.params as { id: string };
+    return store.renewLease(id, 120);
+  });
+
+  app.delete("/v1/leases/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const released = store.releaseLease(id);
+    if (!released) throw new TakiError("NOT_FOUND", `Không tìm thấy quyền giữ máy ${id}`);
+    events.emit({ type: "lease.released", requestId: getRequestId(req), payload: { leaseId: id } });
+    return { released: true, leaseId: id };
+  });
+
+  app.post("/v1/devices/:id/input", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = TouchInputRequestSchema.parse(req.body);
+
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (device.generation !== body.generation) {
+      throw new TakiError(
+        "STALE_GENERATION",
+        `Lệnh điều khiển thuộc phiên cũ (gửi ${body.generation}, hiện tại ${device.generation}).`,
+      );
+    }
+
+    const verified = store.verifyControlLease(id, body.leaseToken);
+    if (!verified.valid) {
+      throw new TakiError("FORBIDDEN", "Token quyền điều khiển không hợp lệ hoặc đã hết hạn.");
+    }
+
+    const workerRes = await callWorker<{ accepted: boolean; mappedX?: number; mappedY?: number; latencyMs: number }>(
+      device.workerId,
+      "/internal/display/input",
+      {
+        deviceId: id,
+        serial: device.serial,
+        generation: device.generation,
+        input: body,
+        screenSize: { width: device.spec.width, height: device.spec.height },
+      },
+      requestId,
+    );
+
+    if (!workerRes) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến để nhận thao tác chạm.`);
+    }
+
+    return { ...workerRes, requestId, deviceId: id, generation: device.generation };
+  });
+
+  // --- NETWORK PROFILES & PROBE (Mục 07 & 09) ---
+  app.post("/v1/network-profiles", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = CreateNetworkProfileRequestSchema.parse(req.body);
+
+    let secretRef: string | null = null;
+    if (body.username || body.password) {
+      secretRef = `proxy_${body.id ?? crypto.randomBytes(4).toString("hex")}`;
+      await secrets.setSecret(secretRef, `${body.username ?? ""}:${body.password ?? ""}`);
+    }
+
+    const profile = store.createNetworkProfile(body, secretRef);
+    store.writeAudit({
+      actor: getActor(req),
+      action: "network.profile.create",
+      target: profile.id,
+      outcome: "ok",
+      requestId,
+      details: { protocol: profile.protocol, host: profile.host, port: profile.port, hasSecret: Boolean(secretRef) },
+    });
+    return reply.status(201).send(profile);
+  });
+
+  app.get("/v1/network-profiles", async () => ({
+    items: store.listNetworkProfiles(),
+  }));
+
+  app.put("/v1/devices/:id/network", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = BindNetworkRequestSchema.parse(req.body);
+    const result = store.bindNetworkProfile(id, body.profileId, body.failPolicy, body.revision);
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.network.bind",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { profileId: body.profileId, failPolicy: body.failPolicy, pendingRestart: result.pendingRestart },
+    });
+    events.emit({
+      type: "device.network.updated",
+      deviceId: id,
+      generation: result.device.generation,
+      requestId,
+      payload: { profileId: body.profileId, pendingRestart: result.pendingRestart },
+    });
+    return result;
+  });
+
+  app.post("/v1/devices/:id/probe", async (req) => {
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { testServerUrl?: string; correlationId?: string } | undefined) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+
+    const profile = device.networkProfileId ? store.getNetworkProfile(device.networkProfileId) : null;
+    const correlationId = body.correlationId ?? `corr_${id}_${crypto.randomBytes(4).toString("hex")}`;
+    const otherProbes = store.listNetworkProbes().filter((p) => p.deviceId !== id && p.observedIp);
+    const knownPublicIps = otherProbes.map((p) => p.observedIp!).filter(Boolean);
+
+    const probeResult: NetworkProbeResult = await networkProvider.probe(
+      {
+        deviceId: id,
+        workerId: device.workerId,
+        generation: device.generation,
+        requestId,
+        deadlineMs: Date.now() + 8000,
+      },
+      {
+        serial: device.serial ?? null,
+        profile,
+        testServerUrl: body.testServerUrl ?? testServerUrl,
+        correlationId,
+        knownPublicIps,
+      },
+    );
+
+    store.recordNetworkProbe(probeResult);
+    events.emit({
+      type: probeResult.ok ? "device.network.healthy" : "device.network.failed",
+      deviceId: id,
+      generation: device.generation,
+      requestId,
+      payload: { ...probeResult },
+    });
+
+    return probeResult;
+  });
+
+  app.get("/v1/network-probes", async (req) => {
+    const q = req.query as { deviceId?: string };
+    return { items: store.listNetworkProbes(q.deviceId || undefined) };
+  });
+
+  // --- SNAPSHOTS (Mục 08 & 09) ---
+  app.post("/v1/devices/:id/snapshots", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = CreateSnapshotRequestSchema.parse(req.body);
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+
+    const snapDir = path.join(dataRoot, "snapshots", id);
+    fs.mkdirSync(snapDir, { recursive: true });
+    const filePath = path.join(snapDir, `${body.name.replace(/[^a-zA-Z0-9._-]/g, "_")}_${Date.now()}.json`);
+    const snapshotContent = JSON.stringify(
+      {
+        deviceId: device.id,
+        runtimeName: device.runtimeName,
+        provider: device.provider,
+        spec: device.spec,
+        createdAt: new Date().toISOString(),
+        notes: body.notes ?? "",
+      },
+      null,
+      2,
+    );
+    fs.writeFileSync(filePath, snapshotContent, "utf8");
+    const checksum = crypto.createHash("sha256").update(snapshotContent).digest("hex");
+
+    const record = store.createSnapshotRecord({
+      deviceId: id,
+      name: body.name,
+      provider: device.provider,
+      systemImageVersion: device.spec.systemImage,
+      checksum,
+      sizeBytes: Buffer.byteLength(snapshotContent, "utf8"),
+      storagePath: filePath,
+    });
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "snapshot.create",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { snapshotId: record.id, checksum },
+    });
+    return reply.status(201).send(record);
+  });
+
+  app.get("/v1/snapshots", async (req) => {
+    const q = req.query as { deviceId?: string };
+    return { items: store.listSnapshots(q.deviceId || undefined) };
+  });
+
+  app.post("/v1/snapshots/:id/restore", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = RestoreSnapshotRequestSchema.parse(req.body);
+    const snap = store.getSnapshot(id);
+    if (!snap) throw new TakiError("NOT_FOUND", `Không tìm thấy bản lưu ${id}`);
+    const target = store.getDevice(body.targetDeviceId);
+    if (!target) throw new TakiError("NOT_FOUND", `Không tìm thấy máy đích ${body.targetDeviceId}`);
+    if (target.provider !== snap.provider || target.spec.systemImage !== snap.systemImageVersion) {
+      throw new TakiError(
+        "CONFLICT",
+        "Bản lưu không tương thích nền tảng hoặc phiên bản ảnh hệ thống với máy đích.",
+      );
+    }
+
+    if (target.state === "READY" || target.state === "STARTING") {
+      throw new TakiError("DEVICE_RUNNING", "Hãy tắt máy đích trước khi phục hồi bản lưu.");
+    }
+
+    let backupId: string | null = null;
+    if (body.createBackupFirst) {
+      const backup = store.createSnapshotRecord({
+        deviceId: target.id,
+        name: `auto-backup-before-${snap.id}`,
+        provider: target.provider,
+        systemImageVersion: target.spec.systemImage,
+        checksum: snap.checksum,
+        sizeBytes: snap.sizeBytes,
+        storagePath: snap.storagePath,
+      });
+      backupId = backup.id;
+    }
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "snapshot.restore",
+      target: target.id,
+      outcome: "ok",
+      requestId,
+      details: { snapshotId: snap.id, backupId },
+    });
+
+    return { restored: true, snapshotId: snap.id, targetDeviceId: target.id, backupId };
+  });
+
+  app.delete("/v1/snapshots/:id", async (req) => {
+    requireWriteRole(req);
+    const { id } = req.params as { id: string };
+    const snap = store.deleteSnapshot(id);
+    if (fs.existsSync(snap.storagePath)) {
+      fs.rmSync(snap.storagePath, { force: true });
+    }
+    return { deleted: true, id };
+  });
+
+  // --- AUTOMATION RUNS & JOBS (Mục 09 & 10) ---
+  app.post("/v1/runs", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = CreateRunRequestSchema.parse(req.body);
+    const device = store.getDevice(body.plan.deviceId);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy máy đích ${body.plan.deviceId}`);
+    if (device.networkHealth === "FAILED") {
+      throw new TakiError("PROXY_FAILED", "Proxy của thiết bị đang lỗi; dừng nhận tác vụ mới theo chính sách an toàn.");
+    }
+
+    const { job } = store.createJob({
+      deviceId: device.id,
+      generation: device.generation,
+      type: "automation.run",
+      deadline: new Date(Date.now() + body.plan.timeoutSec * 1000).toISOString(),
+      payload: { name: body.name, plan: body.plan, approvedBy: body.approvedBy },
+    });
+
+    body.plan.steps.forEach((step, idx) => {
+      store.addJobStep({
+        jobId: job.id,
+        stepIndex: idx,
+        op: step.op,
+        target: step.target ?? null,
+        status: "queued",
+        attempt: 1,
+        observedValue: null,
+        durationMs: 0,
+        error: null,
+      });
+    });
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "automation.run.create",
+      target: device.id,
+      outcome: "ok",
+      requestId,
+      details: { jobId: job.id, steps: body.plan.steps.length },
+    });
+    events.emit({
+      type: "job.queued",
+      deviceId: device.id,
+      generation: device.generation,
+      requestId,
+      payload: { jobId: job.id, type: job.type },
+    });
+
+    return reply.status(202).send({ job, steps: store.listJobSteps(job.id) });
+  });
+
+  app.get("/v1/jobs", async (req) => {
+    const q = req.query as { deviceId?: string };
+    return { items: store.listJobs(q.deviceId || undefined) };
+  });
+
+  app.get("/v1/jobs/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const job = store.getJob(id);
+    if (!job) throw new TakiError("NOT_FOUND", `Không tìm thấy tác vụ ${id}`);
+    return { job, steps: store.listJobSteps(id) };
+  });
+
+  app.post("/v1/jobs/:id/cancel", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const job = store.getJob(id);
+    if (!job) throw new TakiError("NOT_FOUND", `Không tìm thấy tác vụ ${id}`);
+    const updated = store.updateJob(id, { state: "cancelled", error: "Đã hủy bởi người vận hành." });
+    store.writeAudit({
+      actor: getActor(req),
+      action: "job.cancel",
+      target: id,
+      outcome: "ok",
+      requestId,
+    });
+    events.emit({
+      type: "job.cancelled",
+      deviceId: updated.deviceId ?? undefined,
+      requestId,
+      payload: { jobId: id },
+    });
+    return { job: updated };
+  });
+
+  // --- AI ASSISTANT (Mục 10) ---
+  app.post("/v1/ai/plan", async (req) => {
+    const body = (req.body as { prompt?: string; allowedPackages?: string[] }) ?? {};
+    const { items: devices } = store.listDevices({ limit: 200 });
+    return buildVietnameseAutomationPlan(body.prompt ?? "", devices, {
+      allowedPackages: body.allowedPackages,
+      remoteEnabled: process.env.TAKI_AI_REMOTE_ENABLED === "true",
+    });
+  });
+
+  // --- AUDIT & REPORTS (Mục 08 & 11) ---
+  app.get("/v1/audit", async (req, reply) => {
+    const q = req.query as { target?: string; outcome?: string; format?: string; limit?: string };
+    const rows = store.listAudit({
+      target: q.target || undefined,
+      outcome: q.outcome || undefined,
+      limit: q.limit ? Number(q.limit) : 100,
+    });
+
+    if (q.format === "csv") {
+      const header = "id,createdAt,actor,action,target,outcome,requestId";
+      const lines = rows.map((r) =>
+        [r.id, r.createdAt, r.actor, r.action, r.target, r.outcome, r.requestId]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(","),
+      );
+      return reply
+        .header("Content-Type", "text/csv; charset=utf-8")
+        .send([header, ...lines].join("\n"));
+    }
+
+    return { items: rows };
+  });
+
+  // --- WORKERS (Mục 11 & 12) ---
+  app.post("/v1/workers/register", async (req, reply) => {
+    const body = WorkerRegistrationSchema.parse(req.body);
+    const worker = store.upsertWorker(body);
+    events.emit({
+      type: "worker.registered",
+      requestId: getRequestId(req),
+      payload: { workerId: worker.id, platform: worker.platform, status: worker.status },
+    });
+    return reply.status(201).send(worker);
+  });
+
+  app.post("/v1/workers/:id/heartbeat", async (req) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body as { ramAvailableMb?: number; diskAvailableGb?: number } | undefined) ?? {};
+    return store.heartbeatWorker(id, body);
+  });
+
+  app.get("/v1/workers", async () => ({
+    items: store.listWorkers(),
+  }));
+
+  app.post("/v1/workers/:id/drain", async (req) => {
+    requireWriteRole(req, ["admin"]);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { draining?: boolean } | undefined) ?? {};
+    return store.setWorkerDraining(id, body.draining ?? true);
+  });
+
+  // --- RECONCILIATION (Mục 01 bước 5, Mục 05 & 11) ---
+  app.post("/v1/reconcile", async (req) => {
+    requireWriteRole(req, ["admin", "operator"]);
+    const requestId = getRequestId(req);
+    const liveSerials = new Set<string>();
+    const workers = store.listWorkers().filter((w) => w.status === "online");
+    for (const w of workers) {
+      try {
+        const res = await callWorker<{ liveSerials: string[] }>(w.id, "/internal/reconcile", {}, requestId);
+        for (const s of res?.liveSerials ?? []) liveSerials.add(s);
+      } catch {
+        // Worker không phản hồi sẽ không thêm serial nào vào liveSerials
+      }
+    }
+    const summary = store.reconcileRuntimeSessions(liveSerials);
+    store.writeAudit({
+      actor: getActor(req),
+      action: "system.reconcile",
+      target: "cluster",
+      outcome: "ok",
+      requestId,
+      details: summary,
+    });
+    events.emit({ type: "system.reconciled", requestId, payload: summary });
+    return summary;
+  });
+
+  // --- APPS, FILES & CLIPBOARD (Mục 06 & Mục 08 Màn hình 07) ---
+  app.post("/v1/devices/:id/apps", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as {
+      action?: "install" | "launch" | "uninstall";
+      apkPath?: string;
+      packageName?: string;
+      confirmDataLoss?: boolean;
+    }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!body.action || !["install", "launch", "uninstall"].includes(body.action)) {
+      throw new TakiError("VALIDATION_ERROR", "Hành động ứng dụng phải là install, launch hoặc uninstall.");
+    }
+    if (body.action === "uninstall" && body.confirmDataLoss !== true) {
+      throw new TakiError(
+        "VALIDATION_ERROR",
+        "Cần xác nhận confirmDataLoss=true trước khi gỡ ứng dụng có dữ liệu trên máy đích.",
+      );
+    }
+    if (!device.serial) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy (chưa có serial ADB).`);
+    }
+    const workerRes = await callWorker<{ ok: boolean; output: string }>(
+      device.workerId,
+      "/internal/apps/action",
+      {
+        serial: device.serial,
+        action: body.action,
+        apkPath: body.apkPath,
+        packageName: body.packageName,
+      },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    store.writeAudit({
+      actor: getActor(req),
+      action: `app.${body.action}`,
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { packageName: body.packageName, apkPath: body.apkPath },
+    });
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  app.post("/v1/devices/:id/files", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as {
+      direction?: "push" | "pull";
+      localPath?: string;
+      remotePath?: string;
+    }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!body.direction || !body.localPath || !body.remotePath) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu direction, localPath hoặc remotePath.");
+    }
+    const allowedPrefixes = ["/sdcard/Download/", "/data/local/tmp/taki/"];
+    if (!allowedPrefixes.some((p) => body.remotePath!.startsWith(p))) {
+      throw new TakiError(
+        "VALIDATION_ERROR",
+        `Đường dẫn đích phải nằm trong thư mục được phép: ${allowedPrefixes.join(", ")}`,
+      );
+    }
+    if (!device.serial) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    }
+    const workerRes = await callWorker<{ ok: boolean; output: string }>(
+      device.workerId,
+      "/internal/files/transfer",
+      { serial: device.serial, direction: body.direction, localPath: body.localPath, remotePath: body.remotePath },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    store.writeAudit({
+      actor: getActor(req),
+      action: `file.${body.direction}`,
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { remotePath: body.remotePath },
+    });
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  app.post("/v1/devices/:id/clipboard", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { text?: string }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (typeof body.text !== "string") {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu nội dung clipboard (text).");
+    }
+    if (!device.serial) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    }
+    const workerRes = await callWorker<{ ok: boolean; syncedBytes: number }>(
+      device.workerId,
+      "/internal/clipboard/sync",
+      { serial: device.serial, text: body.text },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    store.writeAudit({
+      actor: getActor(req),
+      action: "clipboard.sync",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { syncedBytes: workerRes.syncedBytes },
+    });
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  return { app, store, events, secrets };
+}

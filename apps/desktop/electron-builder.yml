@@ -1,0 +1,20 @@
+appId: vn.taki.virtualphone
+productName: TAKI Virtual Phone
+# Lưu ý phát hành (Mục 12):
+# - Mặc định identity: null tạo gói thử nội bộ (unsigned internal build).
+# - Bản phát hành chính thức cần cấu hình CSC_LINK + APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD để ký & công chứng (notarize).
+directories:
+  output: ../../release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+  - from: ../web/dist
+    to: web-dist
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dir
+      arch:
+        - arm64
+  identity: null

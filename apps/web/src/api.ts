@@ -1,0 +1,124 @@
+const API_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://127.0.0.1:4010/v1";
+
+export interface ApiClientError {
+  code: string;
+  message: string;
+  requestId?: string;
+  retryable?: boolean;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "x-taki-role": localStorage.getItem("taki_role") || "admin",
+      "x-taki-actor": localStorage.getItem("taki_actor") || "operator-mac",
+      ...(init?.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let err: ApiClientError = { code: "HTTP_ERROR", message: `Lỗi HTTP ${res.status}` };
+    try {
+      err = (await res.json()) as ApiClientError;
+    } catch {
+      // keep default
+    }
+    throw err;
+  }
+
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("text/csv")) {
+    return (await res.text()) as unknown as T;
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  baseUrl: API_BASE,
+  getHealth: () => request<{ status: string; latestSeq: number }>("/health"),
+  getEnvironment: (sdkPath?: string) =>
+    request<any>(`/environment${sdkPath ? `?sdkPath=${encodeURIComponent(sdkPath)}` : ""}`),
+  listDevices: (q?: string, state?: string) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (state) params.set("state", state);
+    const qs = params.toString();
+    return request<{ items: any[]; total: number }>(`/devices${qs ? `?${qs}` : ""}`);
+  },
+  createDevice: (body: any) =>
+    request<any>("/devices", { method: "POST", body: JSON.stringify(body) }),
+  deviceAction: (id: string, action: "start" | "stop" | "restart", revision: number) =>
+    request<any>(`/devices/${id}/actions`, {
+      method: "POST",
+      headers: { "Idempotency-Key": `${action}-${id}-${revision}-${Date.now()}` },
+      body: JSON.stringify({ action, revision }),
+    }),
+  deleteDevice: (id: string, revision: number, confirmName: string) =>
+    request<any>(
+      `/devices/${id}?revision=${revision}&confirmName=${encodeURIComponent(confirmName)}`,
+      { method: "DELETE" },
+    ),
+  acquireLease: (id: string, ownerId: string, mode: "view" | "control") =>
+    request<any>(`/devices/${id}/leases`, {
+      method: "POST",
+      body: JSON.stringify({ ownerId, mode, ttlSeconds: 180 }),
+    }),
+  releaseLease: (leaseId: string) =>
+    request<any>(`/leases/${leaseId}`, { method: "DELETE" }),
+  sendInput: (id: string, body: any) =>
+    request<any>(`/devices/${id}/input`, { method: "POST", body: JSON.stringify(body) }),
+  listNetworkProfiles: () => request<{ items: any[] }>("/network-profiles"),
+  createNetworkProfile: (body: any) =>
+    request<any>("/network-profiles", { method: "POST", body: JSON.stringify(body) }),
+  bindNetwork: (id: string, body: any) =>
+    request<any>(`/devices/${id}/network`, { method: "PUT", body: JSON.stringify(body) }),
+  probeNetwork: (id: string) =>
+    request<any>(`/devices/${id}/probe`, { method: "POST", body: JSON.stringify({}) }),
+  listNetworkProbes: (deviceId?: string) =>
+    request<{ items: any[] }>(`/network-probes${deviceId ? `?deviceId=${deviceId}` : ""}`),
+  listSnapshots: () => request<{ items: any[] }>("/snapshots"),
+  createSnapshot: (deviceId: string, name: string) =>
+    request<any>(`/devices/${deviceId}/snapshots`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  restoreSnapshot: (snapshotId: string, targetDeviceId: string) =>
+    request<any>(`/snapshots/${snapshotId}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ targetDeviceId, createBackupFirst: true, confirmOverwrite: true }),
+    }),
+  deleteSnapshot: (snapshotId: string) =>
+    request<any>(`/snapshots/${snapshotId}`, { method: "DELETE" }),
+  listJobs: () => request<{ items: any[] }>("/jobs"),
+  createRun: (name: string, plan: any) =>
+    request<any>("/runs", { method: "POST", body: JSON.stringify({ name, plan }) }),
+  cancelJob: (jobId: string) =>
+    request<any>(`/jobs/${jobId}/cancel`, { method: "POST", body: JSON.stringify({}) }),
+  buildAiPlan: (prompt: string) =>
+    request<any>("/ai/plan", { method: "POST", body: JSON.stringify({ prompt }) }),
+  listAudit: (format: "json" | "csv" = "json", target?: string) => {
+    const params = new URLSearchParams({ format });
+    if (target) params.set("target", target);
+    return request<any>(`/audit?${params.toString()}`);
+  },
+  listWorkers: () => request<{ items: any[] }>("/workers"),
+  drainWorker: (id: string, draining: boolean) =>
+    request<any>(`/workers/${id}/drain`, {
+      method: "POST",
+      body: JSON.stringify({ draining }),
+    }),
+  reconcile: () => request<any>("/reconcile", { method: "POST", body: JSON.stringify({}) }),
+  appAction: (
+    deviceId: string,
+    body: { action: "install" | "launch" | "uninstall"; apkPath?: string; packageName?: string; confirmDataLoss?: boolean },
+  ) => request<any>(`/devices/${deviceId}/apps`, { method: "POST", body: JSON.stringify(body) }),
+  transferFile: (
+    deviceId: string,
+    body: { direction: "push" | "pull"; localPath: string; remotePath: string },
+  ) => request<any>(`/devices/${deviceId}/files`, { method: "POST", body: JSON.stringify(body) }),
+  syncClipboard: (deviceId: string, text: string) =>
+    request<any>(`/devices/${deviceId}/clipboard`, { method: "POST", body: JSON.stringify({ text }) }),
+};

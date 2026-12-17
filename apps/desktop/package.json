@@ -1,0 +1,16 @@
+{
+  "name": "@taki/desktop",
+  "version": "1.0.0",
+  "description": "TAKI Virtual Phone Desktop (macOS ARM64)",
+  "main": "./dist/main.js",
+  "scripts": {
+    "dev": "tsc && electron .",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "package:mac": "tsc && electron-builder --mac --arm64 --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  }
+}

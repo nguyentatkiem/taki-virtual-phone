@@ -1,0 +1,36 @@
+{
+  "name": "taki-virtual-phone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TAKI Virtual Phone — Quản lý Android ảo, proxy độc lập, kiểm thử tự động và trợ lý AI",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "doctor": "tsx scripts/doctor.ts",
+    "dev": "tsx scripts/dev.ts",
+    "dev:control": "pnpm --filter @taki/control dev",
+    "dev:worker": "pnpm --filter @taki/worker dev",
+    "dev:web": "pnpm --filter @taki/web dev",
+    "dev:desktop": "pnpm --filter @taki/desktop dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run tests/unit tests/contracts",
+    "test:integration": "vitest run tests/integration",
+    "test:e2e": "vitest run tests/e2e",
+    "bench": "tsx scripts/bench.ts",
+    "acceptance:m1": "tsx scripts/acceptance-m1.ts",
+    "package:mac": "pnpm --filter @taki/web build && pnpm --filter @taki/desktop package:mac",
+    "openapi:gen": "tsx scripts/generate-openapi.ts",
+    "db:migrate": "tsx services/control/src/db/migrate-cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

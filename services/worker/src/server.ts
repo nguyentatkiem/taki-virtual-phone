@@ -1,0 +1,427 @@
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Fastify, { type FastifyInstance } from "fastify";
+import {
+  TakiError,
+  type AutomationPlan,
+  type DeviceSpec,
+  type NetworkPreparedHandle,
+  type NetworkProfile,
+  type ProviderContext,
+  type TouchInputRequest,
+} from "@taki/contracts";
+import {
+  AppiumAutomationProvider,
+  AvdRuntimeProvider,
+  HybridSecretStore,
+  ProxyNetworkProvider,
+  ScrcpyDisplayProvider,
+  execSafe,
+  probeEnvironment,
+} from "@taki/providers";
+
+export interface WorkerServerOptions {
+  workerId?: string;
+  host?: string;
+  port?: number;
+  controlUrl?: string;
+  workerToken?: string;
+  dataDir?: string;
+  logger?: boolean;
+}
+
+export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise<{
+  app: FastifyInstance;
+  workerId: string;
+  registerWithControl: () => Promise<void>;
+  sendHeartbeat: () => Promise<void>;
+}> {
+  const workerId = opts.workerId ?? process.env.TAKI_WORKER_ID ?? "worker-mac-local";
+  const host = opts.host ?? process.env.TAKI_WORKER_HOST ?? "127.0.0.1";
+  const port = opts.port ?? Number(process.env.TAKI_WORKER_PORT || 4020);
+  const controlUrl = (opts.controlUrl ?? process.env.TAKI_CONTROL_URL ?? "http://127.0.0.1:4010").replace(/\/$/, "");
+  const workerToken = opts.workerToken ?? process.env.TAKI_WORKER_TOKEN ?? "local-dev-worker-token";
+  const dataDir = opts.dataDir ?? path.resolve(process.cwd(), "data");
+
+  const runtime = new AvdRuntimeProvider();
+  const display = new ScrcpyDisplayProvider();
+  const network = new ProxyNetworkProvider();
+  const automation = new AppiumAutomationProvider();
+  const secrets = new HybridSecretStore(dataDir);
+
+  const activeSessions = new Map<
+    string,
+    {
+      generation: number;
+      serial: string | null;
+      pid: number | null;
+      networkHandle: NetworkPreparedHandle | null;
+    }
+  >();
+
+  // Cache khung hình ngắn hạn (250ms) và chống gọi chồng chéo cho từng serial khi xem nhiều màn hình cùng lúc
+  const frameCache = new Map<string, { png: Buffer; at: number }>();
+  const frameInflight = new Map<string, Promise<Buffer>>();
+  let cachedAdbPath: string | null = null;
+
+  async function resolveAdbBin(): Promise<string> {
+    if (cachedAdbPath && fs.existsSync(cachedAdbPath)) return cachedAdbPath;
+    const env = await probeEnvironment();
+    const bin = env.tools.find((t) => t.name === "adb")?.path;
+    if (!bin) throw new TakiError("WORKER_UNAVAILABLE", "Chưa tìm thấy adb trên worker.");
+    cachedAdbPath = bin;
+    return bin;
+  }
+
+  async function captureFramePng(serial: string): Promise<Buffer> {
+    const cached = frameCache.get(serial);
+    if (cached && Date.now() - cached.at < 250) return cached.png;
+    const inflight = frameInflight.get(serial);
+    if (inflight) return inflight;
+
+    const task = (async () => {
+      const adbBin = await resolveAdbBin();
+      const png = await new Promise<Buffer>((resolve, reject) => {
+        execFile(
+          adbBin,
+          ["-s", serial, "exec-out", "screencap", "-p"],
+          { encoding: "buffer", maxBuffer: 15 * 1024 * 1024, timeout: 6000 },
+          (err, stdout) => {
+            if (err) return reject(err);
+            if (!stdout || stdout.length < 100) return reject(new Error("Khung hình rỗng"));
+            resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+          },
+        );
+      });
+      frameCache.set(serial, { png, at: Date.now() });
+      return png;
+    })().finally(() => {
+      frameInflight.delete(serial);
+    });
+
+    frameInflight.set(serial, task);
+    return task;
+  }
+
+  const app = Fastify({ logger: opts.logger ?? false });
+
+  app.addHook("onRequest", async (req, reply) => {
+    if (req.url === "/internal/health") return;
+    if (req.headers["x-worker-token"] !== workerToken) {
+      return reply.status(403).send({
+        code: "FORBIDDEN",
+        message: "Thiếu hoặc sai x-worker-token khi gọi worker nội bộ.",
+        requestId: String(req.headers["x-request-id"] || "unknown"),
+        retryable: false,
+      });
+    }
+  });
+
+  app.setErrorHandler((err: unknown, req, reply) => {
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    if (err instanceof TakiError) {
+      return reply.status(err.statusCode).send(err.toApiError(requestId));
+    }
+    const te = new TakiError("INTERNAL_ERROR", err instanceof Error ? err.message : String(err));
+    return reply.status(500).send(te.toApiError(requestId));
+  });
+
+  function makeCtx(deviceId: string, generation: number, requestId: string, timeoutMs = 90000): ProviderContext {
+    return {
+      deviceId,
+      workerId,
+      generation,
+      requestId,
+      deadlineMs: Date.now() + timeoutMs,
+    };
+  }
+
+  app.get("/internal/health", async () => {
+    const env = await probeEnvironment();
+    return {
+      status: "ok",
+      workerId,
+      platform: process.platform === "linux" ? "linux-avd" : "mac-avd",
+      activeDeviceCount: activeSessions.size,
+      readyForMacAvd: env.readyForMacAvd,
+      timestamp: new Date().toISOString(),
+    };
+  });
+
+  app.post("/internal/runtime/start", async (req) => {
+    const body = req.body as {
+      deviceId: string;
+      runtimeName: string;
+      dataPath: string;
+      generation: number;
+      consolePort: number;
+      spec: DeviceSpec;
+      networkProfile?: NetworkProfile | null;
+    };
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    const ctx = makeCtx(body.deviceId, body.generation, requestId, 120000);
+
+    let netHandle: NetworkPreparedHandle | null = null;
+    if (body.networkProfile) {
+      const secret = body.networkProfile.secretRef
+        ? await secrets.getSecret(body.networkProfile.secretRef)
+        : null;
+      netHandle = await network.prepare(ctx, body.networkProfile, { secret });
+    }
+
+    try {
+      const res = await runtime.start(ctx, {
+        runtimeName: body.runtimeName,
+        dataPath: body.dataPath,
+        consolePort: body.consolePort,
+        proxyUrl: netHandle?.effectiveProxyUrl ?? null,
+        spec: body.spec,
+      });
+
+      activeSessions.set(body.deviceId, {
+        generation: body.generation,
+        serial: res.serial,
+        pid: res.pid,
+        networkHandle: netHandle,
+      });
+
+      return res;
+    } catch (err) {
+      if (netHandle) await network.release(ctx, netHandle);
+      throw err;
+    }
+  });
+
+  app.post("/internal/runtime/stop", async (req) => {
+    const body = req.body as { deviceId: string; serial?: string | null; generation?: number };
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    const existing = activeSessions.get(body.deviceId);
+    const ctx = makeCtx(body.deviceId, body.generation ?? existing?.generation ?? 0, requestId, 20000);
+
+    await display.close(ctx);
+    const res = await runtime.stop(ctx, body.serial ?? existing?.serial ?? null, existing?.pid ?? null);
+    if (existing?.networkHandle) {
+      await network.release(ctx, existing.networkHandle);
+    }
+    activeSessions.delete(body.deviceId);
+    return res;
+  });
+
+  app.post("/internal/display/open", async (req) => {
+    const body = req.body as { deviceId: string; serial: string; windowTitle: string; generation: number };
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    return display.open(makeCtx(body.deviceId, body.generation, requestId), body.serial, body.windowTitle);
+  });
+
+  app.get("/internal/display/frame", async (req, reply) => {
+    const q = req.query as { serial?: string };
+    if (!q.serial) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu tham số serial để lấy khung hình.");
+    }
+    const png = await captureFramePng(q.serial);
+    return reply
+      .header("Content-Type", "image/png")
+      .header("Cache-Control", "no-store")
+      .send(png);
+  });
+
+  app.post("/internal/display/input", async (req) => {
+    const body = req.body as {
+      deviceId: string;
+      serial: string;
+      generation: number;
+      input: TouchInputRequest;
+      screenSize: { width: number; height: number };
+    };
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    const existing = activeSessions.get(body.deviceId);
+    if (existing && existing.generation !== body.generation) {
+      throw new TakiError("STALE_GENERATION", "Từ chối lệnh điều khiển từ phiên chạy cũ trên worker.");
+    }
+    return display.input(makeCtx(body.deviceId, body.generation, requestId), body.serial, body.input, body.screenSize);
+  });
+
+  app.post("/internal/automation/run", async (req) => {
+    const body = req.body as {
+      deviceId: string;
+      serial: string;
+      generation: number;
+      systemPort: number;
+      plan: AutomationPlan;
+    };
+    const requestId = String(req.headers["x-request-id"] || `req_${crypto.randomBytes(4).toString("hex")}`);
+    const ctx = makeCtx(body.deviceId, body.generation, requestId, body.plan.timeoutSec * 1000);
+    const session = await automation.createSession(ctx, {
+      serial: body.serial,
+      systemPort: body.systemPort,
+      appPackage: body.plan.allowedPackages[0] || "vn.taki.sampleapp",
+    });
+
+    const results = [];
+    try {
+      for (let i = 0; i < body.plan.steps.length; i += 1) {
+        const stepRes = await automation.runStep(ctx, session, i, body.plan.steps[i]);
+        results.push(stepRes);
+        if (!stepRes.ok) break;
+      }
+    } finally {
+      await automation.dispose(ctx, session);
+    }
+
+    return {
+      ok: results.every((r) => r.ok),
+      steps: results,
+    };
+  });
+
+  // --- ĐỐI SOÁT TIẾN TRÌNH THỰC (Mục 01 & 05) ---
+  app.post("/internal/reconcile", async () => {
+    const env = await probeEnvironment();
+    const adbBin = env.tools.find((t) => t.name === "adb")?.path;
+    const liveSerials: string[] = [];
+    if (adbBin) {
+      try {
+        const { stdout } = await execSafe(adbBin, ["devices"], 4000);
+        for (const line of stdout.split("\n").slice(1)) {
+          const [serial, status] = line.trim().split(/\s+/);
+          if (serial && status === "device") liveSerials.push(serial);
+        }
+      } catch {
+        // Không gọi được adb
+      }
+    }
+    return { workerId, liveSerials, trackedDevices: Array.from(activeSessions.keys()) };
+  });
+
+  // --- QUẢN LÝ APK, TỆP & CLIPBOARD THEO SERIAL (Mục 06 & 08 Màn hình 07) ---
+  app.post("/internal/apps/action", async (req) => {
+    const body = req.body as {
+      serial: string;
+      action: "install" | "launch" | "uninstall";
+      apkPath?: string;
+      packageName?: string;
+    };
+    const env = await probeEnvironment();
+    const adbBin = env.tools.find((t) => t.name === "adb")?.path;
+    if (!adbBin) {
+      throw new TakiError("WORKER_UNAVAILABLE", "Chưa tìm thấy adb trên worker để thao tác APK.");
+    }
+    if (body.action === "install") {
+      if (!body.apkPath || !fs.existsSync(body.apkPath)) {
+        throw new TakiError("VALIDATION_ERROR", "Đường dẫn tệp APK không tồn tại.");
+      }
+      const { stdout } = await execSafe(adbBin, ["-s", body.serial, "install", "-r", body.apkPath], 60000);
+      return { ok: true, output: stdout.trim() };
+    }
+    if (body.action === "launch") {
+      if (!body.packageName) throw new TakiError("VALIDATION_ERROR", "Thiếu tên gói ứng dụng (packageName).");
+      const { stdout } = await execSafe(
+        adbBin,
+        ["-s", body.serial, "shell", "monkey", "-p", body.packageName, "-c", "android.intent.category.LAUNCHER", "1"],
+        10000,
+      );
+      return { ok: true, output: stdout.trim() };
+    }
+    if (body.action === "uninstall") {
+      if (!body.packageName) throw new TakiError("VALIDATION_ERROR", "Thiếu tên gói ứng dụng cần gỡ.");
+      const { stdout } = await execSafe(adbBin, ["-s", body.serial, "uninstall", body.packageName], 20000);
+      return { ok: true, output: stdout.trim() };
+    }
+    throw new TakiError("VALIDATION_ERROR", "Hành động ứng dụng không hợp lệ.");
+  });
+
+  app.post("/internal/files/transfer", async (req) => {
+    const body = req.body as {
+      serial: string;
+      direction: "push" | "pull";
+      localPath: string;
+      remotePath: string;
+    };
+    // Giới hạn thư mục đích an toàn trên thiết bị Android (Mục 06)
+    const allowedPrefixes = ["/sdcard/Download/", "/data/local/tmp/taki/"];
+    if (!allowedPrefixes.some((p) => body.remotePath.startsWith(p))) {
+      throw new TakiError(
+        "VALIDATION_ERROR",
+        `Đường dẫn trên máy ảo phải nằm trong thư mục cho phép: ${allowedPrefixes.join(", ")}`,
+      );
+    }
+    const env = await probeEnvironment();
+    const adbBin = env.tools.find((t) => t.name === "adb")?.path;
+    if (!adbBin) {
+      throw new TakiError("WORKER_UNAVAILABLE", "Chưa tìm thấy adb trên worker để truyền tệp.");
+    }
+    if (body.direction === "push") {
+      if (!fs.existsSync(body.localPath)) throw new TakiError("NOT_FOUND", "Không tìm thấy tệp cục bộ để tải lên.");
+      const stat = fs.statSync(body.localPath);
+      if (stat.size > 100 * 1024 * 1024) {
+        throw new TakiError("VALIDATION_ERROR", "Kích thước tệp vượt quá giới hạn an toàn 100 MB.");
+      }
+      const { stdout } = await execSafe(adbBin, ["-s", body.serial, "push", body.localPath, body.remotePath], 60000);
+      return { ok: true, bytes: stat.size, output: stdout.trim() };
+    }
+    const { stdout } = await execSafe(adbBin, ["-s", body.serial, "pull", body.remotePath, body.localPath], 60000);
+    return { ok: true, output: stdout.trim() };
+  });
+
+  app.post("/internal/clipboard/sync", async (req) => {
+    const body = req.body as { serial: string; text: string };
+    const env = await probeEnvironment();
+    const adbBin = env.tools.find((t) => t.name === "adb")?.path;
+    if (!adbBin) {
+      throw new TakiError("WORKER_UNAVAILABLE", "Chưa tìm thấy adb trên worker để đồng bộ clipboard.");
+    }
+    const encoded = Buffer.from(body.text, "utf8").toString("base64");
+    await execSafe(
+      adbBin,
+      ["-s", body.serial, "shell", "am", "broadcast", "-a", "vn.taki.CLIPBOARD_SET_B64", "--es", "text_b64", encoded],
+      5000,
+    );
+    return { ok: true, syncedBytes: Buffer.byteLength(body.text, "utf8") };
+  });
+
+  function getDiskAvailableGb(): number {
+    try {
+      const stat = fs.statfsSync(process.cwd());
+      return Number(((stat.bavail * stat.bsize) / 1024 ** 3).toFixed(2));
+    } catch {
+      return 0;
+    }
+  }
+
+  async function registerWithControl(): Promise<void> {
+    const env = await probeEnvironment();
+    await fetch(`${controlUrl}/v1/workers/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: workerId,
+        hostname: os.hostname(),
+        baseUrl: `http://${host}:${port}`,
+        platform: process.platform === "linux" ? "linux-avd" : "mac-avd",
+        version: "1.0.0",
+        maxDevices: 6,
+        cpuCores: os.cpus().length,
+        ramTotalMb: Math.round(os.totalmem() / (1024 * 1024)),
+        ramAvailableMb: Math.round(os.freemem() / (1024 * 1024)),
+        diskAvailableGb: getDiskAvailableGb(),
+        capabilities: env.tools.filter((t) => t.found).map((t) => t.name),
+      }),
+    });
+  }
+
+  async function sendHeartbeat(): Promise<void> {
+    await fetch(`${controlUrl}/v1/workers/${workerId}/heartbeat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ramAvailableMb: Math.round(os.freemem() / (1024 * 1024)),
+        diskAvailableGb: getDiskAvailableGb(),
+      }),
+    });
+  }
+
+  return { app, workerId, registerWithControl, sendHeartbeat };
+}

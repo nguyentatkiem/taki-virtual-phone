@@ -1,0 +1,17 @@
+{
+  "name": "@taki/worker",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/server.ts",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@taki/contracts": "workspace:*",
+    "@taki/providers": "workspace:*",
+    "fastify": "^5.2.0"
+  }
+}
