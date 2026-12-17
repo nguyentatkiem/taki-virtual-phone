@@ -21,6 +21,7 @@ export type NetworkHealth = z.infer<typeof NetworkHealthSchema>;
 
 export const ProviderKindSchema = z.enum([
   "mac-avd",
+  "usb-real",
   "linux-avd",
   "linux-docker-android",
   "linux-redroid",

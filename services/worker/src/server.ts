@@ -432,6 +432,57 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     return { ok: true, applied };
   });
 
+  // --- QUÉT ĐIỆN THOẠI ANDROID THẬT CẮM USB (USB REAL DEVICE FARM) ---
+  app.get("/internal/usb/discover", async () => {
+    const adbBin = await resolveAdbBin();
+    const { stdout } = await execSafe(adbBin, ["devices", "-l"], 5000);
+    const devices: Array<{ serial: string; model: string; product: string; transportId: string }> = [];
+    for (const line of stdout.split("\n").slice(1)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("emulator-")) continue;
+      const parts = trimmed.split(/\s+/);
+      const serial = parts[0];
+      const status = parts[1];
+      if (!serial || status !== "device") continue;
+      const modelMatch = trimmed.match(/model:([^\s]+)/);
+      const productMatch = trimmed.match(/product:([^\s]+)/);
+      const transportMatch = trimmed.match(/transport_id:([^\s]+)/);
+      devices.push({
+        serial,
+        model: modelMatch?.[1] || "Android-USB",
+        product: productMatch?.[1] || "usb-device",
+        transportId: transportMatch?.[1] || "",
+      });
+    }
+    return { workerId, devices };
+  });
+
+  // --- MÔ PHỎNG CUỘC GỌI ĐẾN & SMS OTP CHUẨN ANDROID EMULATOR (CHO QA) ---
+  app.post("/internal/telephony/simulate", async (req) => {
+    const body = req.body as {
+      serial: string;
+      kind: "call" | "cancel_call" | "sms";
+      phoneNumber: string;
+      message?: string;
+    };
+    const adbBin = await resolveAdbBin();
+    const cleanPhone = (body.phoneNumber || "0901234567").replace(/[^0-9+]/g, "");
+    if (body.kind === "call") {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "gsm", "call", cleanPhone], 5000);
+      return { ok: true, action: `incoming_call:${cleanPhone}` };
+    }
+    if (body.kind === "cancel_call") {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "gsm", "cancel", cleanPhone], 5000);
+      return { ok: true, action: `cancel_call:${cleanPhone}` };
+    }
+    if (body.kind === "sms") {
+      const msg = (body.message || "Ma OTP TAKI cua ban la 482910").slice(0, 200);
+      await execSafe(adbBin, ["-s", body.serial, "emu", "sms", "send", cleanPhone, msg], 5000);
+      return { ok: true, action: `sms:${cleanPhone}` };
+    }
+    throw new TakiError("VALIDATION_ERROR", "Loại mô phỏng viễn thông không hợp lệ.");
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };

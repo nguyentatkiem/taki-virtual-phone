@@ -266,6 +266,8 @@ export function App() {
   const [apkDragging, setApkDragging] = useState<boolean>(false);
   const [apkUploading, setApkUploading] = useState<boolean>(false);
   const [apkBatchResults, setApkBatchResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; message: string }>>([]);
+  const [qaPhoneNum, setQaPhoneNum] = useState<string>("0901234567");
+  const [qaSmsText, setQaSmsText] = useState<string>("Ma OTP TAKI cua ban la 482910");
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -708,6 +710,21 @@ export function App() {
                 </button>
                 <button className="btn btn-lg btn-primary" onClick={() => setScreen("multicontrol")}>
                   <Layers size={20} /> Điều khiển nhiều máy cùng lúc
+                </button>
+                <button
+                  className="btn btn-lg btn-warn"
+                  onClick={() =>
+                    runWithFeedback(async () => {
+                      const res = await api.discoverUsbDevices();
+                      if (res.count === 0) {
+                        setNotice("Chưa phát hiện điện thoại Android thật nào cắm USB (hãy bật USB Debugging trên máy thật).");
+                      } else {
+                        setNotice(`Đã ghép ${res.count} điện thoại Android thật qua USB vào TAKI!`);
+                      }
+                    }, "Đã quét xong thiết bị Android thật qua USB.")
+                  }
+                >
+                  <Smartphone size={20} /> Quét máy Android thật (USB)
                 </button>
                 <button className="btn btn-lg btn-success" onClick={quickCreatePair}>
                   <Zap size={20} /> Tạo nhanh TAKI-01 & TAKI-02
@@ -1544,8 +1561,121 @@ export function App() {
                   </div>
 
                   <div className="control-group">
-                    <div className="control-group-title">4. Lối tắt quản lý máy này</div>
+                    <div className="control-group-title">4. Phím cứng, scrcpy 60 FPS & Mô phỏng Cuộc gọi / SMS QA</div>
                     <div className="row">
+                      <button
+                        className="btn"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_VOLUME_UP",
+                              }),
+                            "Đã bấm Tăng âm lượng",
+                          )
+                        }
+                      >
+                        🔊 Tăng âm
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_VOLUME_DOWN",
+                              }),
+                            "Đã bấm Giảm âm lượng",
+                          )
+                        }
+                      >
+                        🔉 Giảm âm
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={!activeLease?.token}
+                        onClick={() =>
+                          runWithFeedback(
+                            () =>
+                              api.sendInput(selectedDevice.id, {
+                                leaseToken: activeLease.token,
+                                generation: selectedDevice.generation,
+                                kind: "key",
+                                keyCode: "KEYCODE_POWER",
+                              }),
+                            "Đã bấm nút Nguồn (Power)",
+                          )
+                        }
+                      >
+                        ⏻ Nguồn
+                      </button>
+                      <a
+                        className="btn"
+                        href={`${api.baseUrl}/devices/${selectedDevice.id}/frame?download=1`}
+                        download={`${selectedDevice.id}-screen.png`}
+                        style={{ textDecoration: "none" }}
+                      >
+                        📷 Lưu ảnh PNG
+                      </a>
+                      <button
+                        className="btn btn-primary"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.openScrcpy(selectedDevice.id),
+                            `Đã mở cửa sổ scrcpy 60 FPS cho ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        📺 Mở scrcpy 60 FPS
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
+                      <input
+                        className="input"
+                        style={{ width: 150 }}
+                        value={qaPhoneNum}
+                        onChange={(e) => setQaPhoneNum(e.target.value)}
+                        placeholder="Số điện thoại..."
+                      />
+                      <input
+                        className="input"
+                        style={{ flex: 1, minWidth: 180 }}
+                        value={qaSmsText}
+                        onChange={(e) => setQaSmsText(e.target.value)}
+                        placeholder="Nội dung SMS OTP..."
+                      />
+                      <button
+                        className="btn btn-success"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.simulateTelephony(selectedDevice.id, { kind: "sms", phoneNumber: qaPhoneNum, message: qaSmsText }),
+                            `Đã gửi SMS QA tới ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        Gửi SMS QA
+                      </button>
+                      <button
+                        className="btn btn-warn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.simulateTelephony(selectedDevice.id, { kind: "call", phoneNumber: qaPhoneNum }),
+                            `Đang giả lập cuộc gọi đến ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        Gọi đến QA
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
                       <button
                         className="btn btn-warn"
                         onClick={() =>

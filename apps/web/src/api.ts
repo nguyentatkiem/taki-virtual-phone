@@ -139,4 +139,15 @@ export const api = {
         body: JSON.stringify({ deviceIds, fileName, dataBase64 }),
       },
     ),
+  discoverUsbDevices: () =>
+    request<{ requestId: string; count: number; devices: Array<{ deviceId: string; name: string; serial: string }> }>(
+      "/devices/discover-usb",
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  openScrcpy: (deviceId: string) =>
+    request<any>(`/devices/${deviceId}/display/scrcpy`, { method: "POST", body: JSON.stringify({}) }),
+  simulateTelephony: (
+    deviceId: string,
+    body: { kind: "call" | "cancel_call" | "sms"; phoneNumber: string; message?: string },
+  ) => request<any>(`/devices/${deviceId}/telephony`, { method: "POST", body: JSON.stringify(body) }),
 };

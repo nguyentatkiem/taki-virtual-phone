@@ -1125,5 +1125,122 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
     return { requestId, results };
   });
 
+  // --- QUÉT & GHÉP ĐIỆN THOẠI ANDROID THẬT QUA USB (usb-real) ---
+  app.post("/v1/devices/discover-usb", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const workers = store.listWorkers().filter((w) => w.status === "online");
+    const discovered: Array<{ deviceId: string; name: string; serial: string; workerId: string; created: boolean }> = [];
+
+    for (const w of workers) {
+      try {
+        const res = await fetch(`${w.baseUrl.replace(/\/$/, "")}/internal/usb/discover`, {
+          headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" },
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          devices: Array<{ serial: string; model: string; product: string }>;
+        };
+        for (const usb of data.devices) {
+          const safeId = `usb_${usb.serial.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 20)}`;
+          let existing = store.getDevice(safeId);
+          let created = false;
+          if (!existing) {
+            existing = store.createDevice(
+              {
+                id: safeId,
+                name: `${usb.model} (USB)`,
+                provider: "usb-real",
+                workerId: w.id,
+                runtimeName: usb.serial,
+                spec: {
+                  systemImage: "real-device",
+                  abi: "arm64-v8a",
+                  width: 1080,
+                  height: 2400,
+                  dpi: 420,
+                  ramMb: 4096,
+                  cpuCores: 4,
+                  diskGb: 16,
+                },
+              },
+              path.join(dataRoot, "devices"),
+            );
+            created = true;
+          }
+          const ready = store.updateDeviceState(existing.id, { state: "READY", incrementGeneration: true });
+          const ports = store.allocateFreePorts(w.id);
+          store.openRuntimeSession({
+            deviceId: existing.id,
+            workerId: w.id,
+            generation: ready.generation,
+            serial: usb.serial,
+            pid: null,
+            consolePort: ports.consolePort,
+            uiautomatorPort: ports.uiautomatorPort,
+          });
+          discovered.push({
+            deviceId: existing.id,
+            name: existing.name,
+            serial: usb.serial,
+            workerId: w.id,
+            created,
+          });
+        }
+      } catch {
+        // Bỏ qua worker không phản hồi
+      }
+    }
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.usb.discover",
+      target: "cluster",
+      outcome: "ok",
+      requestId,
+      details: { count: discovered.length },
+    });
+    return { requestId, count: discovered.length, devices: discovered };
+  });
+
+  // --- MỞ CỬA SỔ SCRCPY 60 FPS CHO 1 MÁY ---
+  app.post("/v1/devices/:id/display/scrcpy", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const workerRes = await callWorker<{ streamKind: string; pid?: number }>(
+      device.workerId,
+      "/internal/display/open",
+      { deviceId: id, serial: device.serial, windowTitle: `${device.name} (${device.serial})`, generation: device.generation },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  // --- MÔ PHỎNG CUỘC GỌI ĐẾN & SMS OTP (CHO QA) ---
+  app.post("/v1/devices/:id/telephony", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { kind?: "call" | "cancel_call" | "sms"; phoneNumber?: string; message?: string }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    if (!body.kind) throw new TakiError("VALIDATION_ERROR", "Thiếu loại mô phỏng (call, cancel_call, sms).");
+
+    const workerRes = await callWorker<{ ok: boolean; action: string }>(
+      device.workerId,
+      "/internal/telephony/simulate",
+      { serial: device.serial, kind: body.kind, phoneNumber: body.phoneNumber || "0901234567", message: body.message },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
   return { app, store, events, secrets };
 }
