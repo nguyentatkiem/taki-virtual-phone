@@ -91,15 +91,21 @@ export class AvdRuntimeProvider implements RuntimeProvider {
       "-port",
       String(input.consolePort),
       "-no-window",
-      "-no-audio",
       "-no-boot-anim",
       "-gpu",
       "host",
+      "-camera-back",
+      "virtualscene",
+      "-camera-front",
+      "emulated",
       "-memory",
       String(input.spec.ramMb),
       "-cores",
       String(input.spec.cpuCores),
     ];
+    if (process.env.TAKI_ENABLE_AUDIO !== "true") {
+      args.push("-no-audio");
+    }
 
     if (input.proxyUrl) {
       args.push("-http-proxy", input.proxyUrl);

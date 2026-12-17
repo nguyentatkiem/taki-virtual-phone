@@ -252,6 +252,53 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
       .send(buf);
   });
 
+  // Luồng video liên tục multipart/x-mixed-replace trực tiếp vào <img> của trình duyệt
+  app.get("/v1/devices/:id/stream", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { fps?: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+
+    const controller = new AbortController();
+    req.raw.on("close", () => controller.abort());
+
+    const upstream = await fetch(
+      `${worker.baseUrl.replace(/\/$/, "")}/internal/display/stream?serial=${encodeURIComponent(device.serial)}&fps=${encodeURIComponent(q.fps || "4")}`,
+      {
+        headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" },
+        signal: controller.signal,
+      },
+    );
+    if (!upstream.ok || !upstream.body) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Không mở được luồng video từ ${device.serial}.`);
+    }
+
+    reply.raw.writeHead(200, {
+      "Content-Type": upstream.headers.get("content-type") || "multipart/x-mixed-replace; boundary=taki-frame",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      Connection: "keep-alive",
+    });
+
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        reply.raw.write(value);
+      }
+    } catch {
+      // Client đóng kết nối
+    } finally {
+      reply.raw.end();
+    }
+    return reply;
+  });
+
   app.post("/v1/devices/:id/actions", async (req, reply) => {
     requireWriteRole(req);
     const requestId = getRequestId(req);
@@ -1359,6 +1406,45 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
       .header("Content-Type", "video/mp4")
       .header("Content-Disposition", `attachment; filename="${device.id}-recording.mp4"`)
       .send(mp4);
+  });
+
+  // --- ĐẨY ẢNH / VIDEO VÀO THƯ VIỆN GALLERY ANDROID (ĐỒNG BỘ MEDIA SCANNER) ---
+  app.post("/v1/devices/batch-media", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = (req.body as { deviceIds?: string[]; fileName?: string; dataBase64?: string }) ?? {};
+    if (!body.deviceIds?.length || !body.dataBase64) {
+      throw new TakiError("VALIDATION_ERROR", "Cần chọn ít nhất 1 máy đích và đính kèm ảnh/video.");
+    }
+    const results = await Promise.all(
+      body.deviceIds.map(async (devId) => {
+        const device = store.getDevice(devId);
+        if (!device) return { deviceId: devId, name: devId, ok: false, message: "Không tìm thấy máy" };
+        if (!device.serial) return { deviceId: devId, name: device.name, ok: false, message: "Máy chưa bật" };
+        try {
+          const res = await callWorker<{ ok: boolean; remotePath: string }>(
+            device.workerId,
+            "/internal/media/push",
+            { serial: device.serial, fileName: body.fileName || "photo.jpg", dataBase64: body.dataBase64 },
+            requestId,
+          );
+          return {
+            deviceId: devId,
+            name: device.name,
+            ok: Boolean(res?.ok),
+            message: res?.remotePath ? `Đã vào Gallery (${res.remotePath})` : "Đã đẩy",
+          };
+        } catch (err) {
+          return {
+            deviceId: devId,
+            name: device.name,
+            ok: false,
+            message: err instanceof Error ? err.message : "Lỗi đẩy media",
+          };
+        }
+      }),
+    );
+    return { requestId, results };
   });
 
   return { app, store, events, secrets };

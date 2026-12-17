@@ -228,6 +228,51 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
       .send(png);
   });
 
+  // Luồng khung hình liên tục multipart/x-mixed-replace (không cần JS polling, mượt và không nháy)
+  app.get("/internal/display/stream", async (req, reply) => {
+    const q = req.query as { serial?: string; fps?: string };
+    if (!q.serial) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu tham số serial để mở luồng hình ảnh.");
+    }
+    const serial = q.serial;
+    const fps = Math.max(1, Math.min(8, Number(q.fps || 4)));
+    const intervalMs = Math.round(1000 / fps);
+    const boundary = "taki-frame";
+
+    reply.raw.writeHead(200, {
+      "Content-Type": `multipart/x-mixed-replace; boundary=${boundary}`,
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      Connection: "keep-alive",
+      Pragma: "no-cache",
+    });
+
+    let closed = false;
+    req.raw.on("close", () => {
+      closed = true;
+    });
+
+    while (!closed) {
+      const started = Date.now();
+      try {
+        const png = await captureFramePng(serial);
+        if (closed) break;
+        reply.raw.write(
+          `--${boundary}\r\nContent-Type: image/png\r\nContent-Length: ${png.length}\r\n\r\n`,
+        );
+        reply.raw.write(png);
+        reply.raw.write("\r\n");
+      } catch {
+        // Bỏ qua khung lỗi tạm thời khi thiết bị đang xoay/khởi động
+      }
+      const elapsed = Date.now() - started;
+      const wait = Math.max(40, intervalMs - elapsed);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+
+    reply.raw.end();
+    return reply;
+  });
+
   app.post("/internal/display/input", async (req) => {
     const body = req.body as {
       deviceId: string;
@@ -561,6 +606,47 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     } finally {
       fs.rmSync(localFile, { force: true });
       await execSafe(adbBin, ["-s", body.serial, "shell", "rm", "-f", remoteFile], 4000).catch(() => {});
+    }
+  });
+
+  // --- ĐẨY ẢNH / VIDEO VÀO THƯ VIỆN GALLERY ANDROID + MEDIA SCANNER ---
+  app.post("/internal/media/push", async (req) => {
+    const body = req.body as { serial: string; fileName: string; dataBase64: string };
+    if (!body.serial || !body.dataBase64) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu serial hoặc dữ liệu ảnh/video.");
+    }
+    const safeName = (body.fileName || "media.png").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const tmpPath = path.join(os.tmpdir(), `taki-media-${Date.now()}-${safeName}`);
+    const remoteDir = "/sdcard/Pictures/TAKI";
+    const remotePath = `${remoteDir}/${safeName}`;
+    const buf = Buffer.from(body.dataBase64, "base64");
+    if (buf.length > 100 * 1024 * 1024) {
+      throw new TakiError("VALIDATION_ERROR", "Tệp ảnh/video vượt quá giới hạn 100 MB.");
+    }
+    fs.writeFileSync(tmpPath, buf);
+    try {
+      const adbBin = await resolveAdbBin();
+      await execSafe(adbBin, ["-s", body.serial, "shell", "mkdir", "-p", remoteDir], 5000);
+      await execSafe(adbBin, ["-s", body.serial, "push", tmpPath, remotePath], 45000);
+      // Kích hoạt MediaScanner để ảnh/video hiện ngay trong Thư viện Ảnh (Gallery / Photos)
+      await execSafe(
+        adbBin,
+        [
+          "-s",
+          body.serial,
+          "shell",
+          "am",
+          "broadcast",
+          "-a",
+          "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+          "-d",
+          `file://${remotePath}`,
+        ],
+        5000,
+      );
+      return { ok: true, remotePath, bytes: buf.length };
+    } finally {
+      fs.rmSync(tmpPath, { force: true });
     }
   });
 

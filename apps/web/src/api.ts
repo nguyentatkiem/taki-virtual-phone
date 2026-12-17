@@ -172,4 +172,12 @@ export const api = {
     if (!res.ok) throw new Error(`Ghi hình thất bại (${res.status})`);
     return res.blob();
   },
+  batchPushMedia: (deviceIds: string[], fileName: string, dataBase64: string) =>
+    request<{ requestId: string; results: Array<{ deviceId: string; name: string; ok: boolean; message: string }> }>(
+      "/devices/batch-media",
+      {
+        method: "POST",
+        body: JSON.stringify({ deviceIds, fileName, dataBase64 }),
+      },
+    ),
 };

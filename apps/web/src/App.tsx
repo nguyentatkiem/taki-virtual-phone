@@ -127,25 +127,34 @@ function StatusBadge({ state }: { state: string }) {
 }
 
 /**
- * Component hiển thị khung hình Android thật chống nhấp nháy (double-buffered Image preloader),
- * tự tạm dừng khi ẩn tab trình duyệt theo Mục 06.
+ * Component hiển thị khung hình Android thật:
+ * - Chế độ "stream" (mặc định): dùng luồng liên tục multipart/x-mixed-replace trực tiếp vào <img>,
+ *   không cần timer JS và không nhấp nháy.
+ * - Chế độ "poll": preload 2 lớp tiết kiệm tài nguyên (tự tạm dừng khi ẩn tab theo Mục 06).
  */
 function LivePhoneFeed({
   deviceId,
   active,
   intervalMs = 450,
   refreshTrigger = 0,
+  useStream = true,
 }: {
   deviceId: string;
   active: boolean;
   intervalMs?: number;
   refreshTrigger?: number;
+  useStream?: boolean;
 }) {
   const [visibleSrc, setVisibleSrc] = useState<string | null>(null);
+  const [streamFailed, setStreamFailed] = useState(false);
 
   useEffect(() => {
-    if (!active) {
-      setVisibleSrc(null);
+    setStreamFailed(false);
+  }, [deviceId, active, useStream]);
+
+  useEffect(() => {
+    if (!active || (useStream && !streamFailed)) {
+      if (!active) setVisibleSrc(null);
       return;
     }
     let cancelled = false;
@@ -172,10 +181,24 @@ function LivePhoneFeed({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [active, deviceId, intervalMs, refreshTrigger]);
+  }, [active, deviceId, intervalMs, refreshTrigger, useStream, streamFailed]);
 
-  if (!active || !visibleSrc) return null;
+  if (!active) return null;
 
+  if (useStream && !streamFailed) {
+    const fps = intervalMs <= 260 ? 5 : intervalMs <= 500 ? 3 : 2;
+    return (
+      <img
+        className="live-screen-img"
+        src={`${api.baseUrl}/devices/${deviceId}/stream?fps=${fps}`}
+        alt={`Luồng trực tiếp ${deviceId}`}
+        draggable={false}
+        onError={() => setStreamFailed(true)}
+      />
+    );
+  }
+
+  if (!visibleSrc) return null;
   return (
     <img
       className="live-screen-img"
@@ -255,7 +278,10 @@ export function App() {
   const [multiResults, setMultiResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; msg: string }>>([]);
   const [frameBump, setFrameBump] = useState<number>(0);
   const [streamIntervalMs, setStreamIntervalMs] = useState<number>(450);
-  const [pointerStart, setPointerStart] = useState<{ x: number; y: number; px: number; py: number } | null>(null);
+  const [pointerStart, setPointerStart] = useState<{ x: number; y: number; px: number; py: number; ts: number } | null>(null);
+  const [newDevImage, setNewDevImage] = useState<string>("system-images;android-34;google_apis;arm64-v8a");
+  const [mediaUploading, setMediaUploading] = useState<boolean>(false);
+  const [mediaBatchResults, setMediaBatchResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; message: string }>>([]);
 
   // Mô phỏng môi trường QA chuẩn Android SDK + kéo thả APK hàng loạt
   const [qaGpsPreset, setQaGpsPreset] = useState<string>("21.0285,105.8542");
@@ -677,6 +703,32 @@ export function App() {
       setErrorMsg(err?.message || "Lỗi cài APK hàng loạt.");
     } finally {
       setApkUploading(false);
+    }
+  }
+
+  async function handleBatchMediaFile(file: File, targetIds: string[]) {
+    if (targetIds.length === 0) {
+      setErrorMsg("Chưa chọn máy đích để đẩy ảnh/video vào Thư viện.");
+      return;
+    }
+    setMediaUploading(true);
+    setErrorMsg(null);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      const res = await api.batchPushMedia(targetIds, file.name, btoa(binary));
+      setMediaBatchResults(res.results);
+      const okCount = res.results.filter((r) => r.ok).length;
+      setNotice(`Đã đẩy '${file.name}' vào Thư viện ảnh của ${okCount}/${res.results.length} máy.`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Lỗi đẩy ảnh/video vào Gallery.");
+    } finally {
+      setMediaUploading(false);
     }
   }
 
@@ -1287,21 +1339,44 @@ export function App() {
                           y: Number(((e.clientY - rect.top) / rect.height).toFixed(4)),
                           px: e.clientX,
                           py: e.clientY,
+                          ts: Date.now(),
                         });
                       }}
                       onPointerUp={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         const endX = Number(((e.clientX - rect.left) / rect.width).toFixed(4));
                         const endY = Number(((e.clientY - rect.top) / rect.height).toFixed(4));
+                        const holdMs = pointerStart ? Date.now() - pointerStart.ts : 0;
                         if (pointerStart && Math.hypot(e.clientX - pointerStart.px, e.clientY - pointerStart.py) >= 18) {
                           void broadcastMultiInput(
                             { kind: "swipe", x: pointerStart.x, y: pointerStart.y, endX, endY, durationMs: 260 },
+                            d.id,
+                          );
+                        } else if (pointerStart && holdMs >= 480) {
+                          // Giữ lâu (Long-Press) gửi swipe đứng yên 650ms như giữ ngón tay trên máy thật
+                          void broadcastMultiInput(
+                            { kind: "swipe", x: endX, y: endY, endX, endY, durationMs: 650 },
                             d.id,
                           );
                         } else {
                           void broadcastMultiInput({ kind: "tap", x: endX, y: endY }, d.id);
                         }
                         setPointerStart(null);
+                      }}
+                      onWheel={(e) => {
+                        e.preventDefault();
+                        const scrollDown = e.deltaY > 0;
+                        void broadcastMultiInput(
+                          {
+                            kind: "swipe",
+                            x: 0.5,
+                            y: scrollDown ? 0.72 : 0.28,
+                            endX: 0.5,
+                            endY: scrollDown ? 0.28 : 0.72,
+                            durationMs: 220,
+                          },
+                          d.id,
+                        );
                       }}
                     >
                       <LivePhoneFeed
@@ -1382,6 +1457,17 @@ export function App() {
                 </select>
               </label>
               <label className="field-label">
+                Ảnh hệ thống Android (System Image)
+                <select className="select mono" value={newDevImage} onChange={(e) => setNewDevImage(e.target.value)}>
+                  <option value="system-images;android-34;google_apis;arm64-v8a">
+                    Android 14 Google APIs ARM64 (đã cài sẵn — nhẹ, chạy mượt)
+                  </option>
+                  <option value="system-images;android-34;google_apis_playstore;arm64-v8a">
+                    Android 14 kèm Google Play Store ARM64 (cần tải thêm qua sdkmanager)
+                  </option>
+                </select>
+              </label>
+              <label className="field-label">
                 Bộ mẫu kích thước màn hình thiết bị (QA Form Factor)
                 <select className="select" value={newDevPreset} onChange={(e) => setNewDevPreset(e.target.value)}>
                   <option value="compact">Compact QA (720×1280 • 320 dpi — nhẹ, chạy nhiều máy)</option>
@@ -1431,7 +1517,7 @@ export function App() {
                           name: newDevName,
                           provider: newDevProvider,
                           networkProfileId: newDevProfile || undefined,
-                          spec: { ramMb: newDevRam, ...dims },
+                          spec: { systemImage: newDevImage, ramMb: newDevRam, ...dims },
                         });
                       },
                       `Đã tạo thiết bị ${newDevName} (${newDevId})`,
@@ -2009,6 +2095,46 @@ export function App() {
               {apkBatchResults.length > 0 && (
                 <div className="sync-status-strip" style={{ marginTop: 12 }}>
                   {apkBatchResults.map((r) => (
+                    <span key={r.deviceId} className={`badge ${r.ok ? "ok" : "err"}`}>
+                      {r.name}: {r.message}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card">
+              <h3>Đồng bộ Ảnh / Video thẳng vào Thư viện Gallery Android (Media Scanner)</h3>
+              <div
+                className="apk-dropzone"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleBatchMediaFile(file, multiSelectedIds.length ? multiSelectedIds : devices.map((d) => d.id));
+                }}
+                onClick={() => document.getElementById("taki-media-file-input")?.click()}
+              >
+                <div style={{ fontSize: 16, fontWeight: 700 }}>
+                  {mediaUploading
+                    ? "Đang đẩy ảnh/video vào Thư viện Gallery..."
+                    : "📷 Kéo thả ảnh (.jpg/.png) hoặc video (.mp4) vào đây để hiện ngay trong Gallery"}
+                </div>
+                <input
+                  id="taki-media-file-input"
+                  type="file"
+                  accept="image/*,video/*"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleBatchMediaFile(file, multiSelectedIds.length ? multiSelectedIds : devices.map((d) => d.id));
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+              {mediaBatchResults.length > 0 && (
+                <div className="sync-status-strip" style={{ marginTop: 12 }}>
+                  {mediaBatchResults.map((r) => (
                     <span key={r.deviceId} className={`badge ${r.ok ? "ok" : "err"}`}>
                       {r.name}: {r.message}
                     </span>
