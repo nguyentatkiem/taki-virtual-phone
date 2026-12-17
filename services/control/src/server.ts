@@ -1242,5 +1242,124 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
     return { ...workerRes, deviceId: id, requestId };
   });
 
+  // --- KẾT NỐI ĐIỆN THOẠI ANDROID THẬT QUA WI-FI ADB ---
+  app.post("/v1/devices/connect-wifi", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = (req.body as { address?: string; name?: string }) ?? {};
+    const addr = (body.address || "").trim();
+    if (!/^[0-9a-zA-Z.-]+:[0-9]{2,5}$/.test(addr)) {
+      throw new TakiError("VALIDATION_ERROR", "Địa chỉ Wi-Fi ADB phải có dạng ip:port (ví dụ 192.168.1.50:5555).");
+    }
+    const worker = store.listWorkers().find((w) => w.status === "online");
+    if (!worker) throw new TakiError("WORKER_UNAVAILABLE", "Không có worker trực tuyến để kết nối máy Android Wi-Fi.");
+    const res = await callWorker<{ ok: boolean; serial: string; model: string }>(
+      worker.id,
+      "/internal/wifi/connect",
+      { address: addr },
+      requestId,
+    );
+    if (!res?.ok) throw new TakiError("WORKER_UNAVAILABLE", `Không kết nối được tới ${addr}.`);
+
+    const safeId = `wifi_${addr.replace(/[^a-zA-Z0-9]/g, "").slice(0, 20).toLowerCase()}`;
+    let device = store.getDevice(safeId);
+    if (!device) {
+      device = store.createDevice(
+        {
+          id: safeId,
+          name: body.name?.trim() || `${res.model} (Wi-Fi)`,
+          provider: "usb-real",
+          workerId: worker.id,
+          runtimeName: res.serial,
+          spec: {
+            systemImage: "real-device-wifi",
+            abi: "arm64-v8a",
+            width: 1080,
+            height: 2400,
+            dpi: 420,
+            ramMb: 4096,
+            cpuCores: 4,
+            diskGb: 16,
+          },
+        },
+        path.join(dataRoot, "devices"),
+      );
+    }
+    const ready = store.updateDeviceState(device.id, { state: "READY", incrementGeneration: true });
+    const ports = store.allocateFreePorts(worker.id);
+    store.openRuntimeSession({
+      deviceId: device.id,
+      workerId: worker.id,
+      generation: ready.generation,
+      serial: res.serial,
+      pid: null,
+      consolePort: ports.consolePort,
+      uiautomatorPort: ports.uiautomatorPort,
+    });
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.wifi.connect",
+      target: device.id,
+      outcome: "ok",
+      requestId,
+      details: { address: addr, model: res.model },
+    });
+    return { device: store.getDevice(device.id), requestId };
+  });
+
+  // --- CẢM BIẾN & VÂN TAY SINH TRẮC HỌC QA ---
+  app.post("/v1/devices/:id/sensors", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as {
+      lightLux?: number;
+      proximityCm?: number;
+      shake?: boolean;
+      fingerprintId?: number;
+    }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const workerRes = await callWorker<{ ok: boolean; applied: string[] }>(
+      device.workerId,
+      "/internal/sensors/apply",
+      { serial: device.serial, ...body },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  // --- GHI HÌNH MÀN HÌNH THẬT RA TỆP MP4 ---
+  app.post("/v1/devices/:id/record", async (req, reply) => {
+    requireWriteRole(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { durationSec?: number } | undefined) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+    const res = await fetch(`${worker.baseUrl.replace(/\/$/, "")}/internal/display/record`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token",
+      },
+      body: JSON.stringify({ serial: device.serial, durationSec: body.durationSec ?? 5 }),
+    });
+    if (!res.ok) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Ghi hình thất bại (${res.status}).`);
+    }
+    const mp4 = Buffer.from(await res.arrayBuffer());
+    return reply
+      .header("Content-Type", "video/mp4")
+      .header("Content-Disposition", `attachment; filename="${device.id}-recording.mp4"`)
+      .send(mp4);
+  });
+
   return { app, store, events, secrets };
 }

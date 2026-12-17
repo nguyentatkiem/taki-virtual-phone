@@ -150,4 +150,26 @@ export const api = {
     deviceId: string,
     body: { kind: "call" | "cancel_call" | "sms"; phoneNumber: string; message?: string },
   ) => request<any>(`/devices/${deviceId}/telephony`, { method: "POST", body: JSON.stringify(body) }),
+  connectWifiDevice: (address: string, name?: string) =>
+    request<{ device: any; requestId: string }>("/devices/connect-wifi", {
+      method: "POST",
+      body: JSON.stringify({ address, name }),
+    }),
+  applySensors: (
+    deviceId: string,
+    body: { lightLux?: number; proximityCm?: number; shake?: boolean; fingerprintId?: number },
+  ) => request<any>(`/devices/${deviceId}/sensors`, { method: "POST", body: JSON.stringify(body) }),
+  recordScreenMp4: async (deviceId: string, durationSec = 5): Promise<Blob> => {
+    const res = await fetch(`${API_BASE}/devices/${deviceId}/record`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-taki-role": localStorage.getItem("taki_role") || "admin",
+        "x-taki-actor": localStorage.getItem("taki_actor") || "operator-mac",
+      },
+      body: JSON.stringify({ durationSec }),
+    });
+    if (!res.ok) throw new Error(`Ghi hình thất bại (${res.status})`);
+    return res.blob();
+  },
 };

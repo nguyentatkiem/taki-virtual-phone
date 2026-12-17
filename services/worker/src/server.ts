@@ -483,6 +483,87 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     throw new TakiError("VALIDATION_ERROR", "Loại mô phỏng viễn thông không hợp lệ.");
   });
 
+  // --- KẾT NỐI ĐIỆN THOẠI ANDROID THẬT QUA WI-FI ADB (WIRELESS DEBUGGING) ---
+  app.post("/internal/wifi/connect", async (req) => {
+    const body = req.body as { address?: string };
+    const addr = (body.address || "").trim();
+    if (!/^[0-9a-zA-Z.-]+:[0-9]{2,5}$/.test(addr)) {
+      throw new TakiError("VALIDATION_ERROR", "Địa chỉ Wi-Fi ADB phải có dạng ip:port (ví dụ 192.168.1.50:5555).");
+    }
+    const adbBin = await resolveAdbBin();
+    const { stdout } = await execSafe(adbBin, ["connect", addr], 8000);
+    const ok = /connected to/i.test(stdout);
+    if (!ok) {
+      throw new TakiError("WORKER_UNAVAILABLE", `Không kết nối được tới ${addr}: ${stdout.trim()}`);
+    }
+    let model = "Android-WiFi";
+    try {
+      const m = await execSafe(adbBin, ["-s", addr, "shell", "getprop", "ro.product.model"], 4000);
+      if (m.stdout.trim()) model = m.stdout.trim();
+    } catch {
+      // giữ tên mặc định
+    }
+    return { ok: true, serial: addr, model, output: stdout.trim() };
+  });
+
+  // --- CẢM BIẾN & VÂN TAY SINH TRẮC HỌC CHUẨN ANDROID SDK (CHO QA) ---
+  app.post("/internal/sensors/apply", async (req) => {
+    const body = req.body as {
+      serial: string;
+      lightLux?: number;
+      proximityCm?: number;
+      shake?: boolean;
+      fingerprintId?: number;
+    };
+    const adbBin = await resolveAdbBin();
+    const applied: string[] = [];
+
+    if (typeof body.lightLux === "number") {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "sensor", "set", "light", String(body.lightLux)], 5000);
+      applied.push(`light(${body.lightLux}lux)`);
+    }
+    if (typeof body.proximityCm === "number") {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "sensor", "set", "proximity", String(body.proximityCm)], 5000);
+      applied.push(`proximity(${body.proximityCm}cm)`);
+    }
+    if (body.shake) {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "sensor", "set", "acceleration", "12:15:9.8"], 5000);
+      await execSafe(adbBin, ["-s", body.serial, "emu", "sensor", "set", "acceleration", "0:9.81:0"], 5000);
+      applied.push("shake");
+    }
+    if (typeof body.fingerprintId === "number") {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "finger", "touch", String(body.fingerprintId)], 5000);
+      applied.push(`fingerprint(#${body.fingerprintId})`);
+    }
+    frameCache.delete(body.serial);
+    return { ok: true, applied };
+  });
+
+  // --- GHI HÌNH MÀN HÌNH THẬT RA TỆP MP4 (Mục 08 Màn hình 05) ---
+  app.post("/internal/display/record", async (req, reply) => {
+    const body = req.body as { serial: string; durationSec?: number };
+    const duration = Math.max(2, Math.min(20, Math.round(body.durationSec ?? 5)));
+    const adbBin = await resolveAdbBin();
+    const remoteFile = `/sdcard/Download/taki-rec-${Date.now()}.mp4`;
+    const localFile = path.join(os.tmpdir(), `taki-rec-${Date.now()}.mp4`);
+    try {
+      await execSafe(
+        adbBin,
+        ["-s", body.serial, "shell", "screenrecord", "--time-limit", String(duration), "--bit-rate", "2000000", remoteFile],
+        (duration + 12) * 1000,
+      );
+      await execSafe(adbBin, ["-s", body.serial, "pull", remoteFile, localFile], 20000);
+      const mp4 = fs.readFileSync(localFile);
+      return reply
+        .header("Content-Type", "video/mp4")
+        .header("Cache-Control", "no-store")
+        .send(mp4);
+    } finally {
+      fs.rmSync(localFile, { force: true });
+      await execSafe(adbBin, ["-s", body.serial, "shell", "rm", "-f", remoteFile], 4000).catch(() => {});
+    }
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };

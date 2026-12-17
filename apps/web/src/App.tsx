@@ -268,6 +268,10 @@ export function App() {
   const [apkBatchResults, setApkBatchResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; message: string }>>([]);
   const [qaPhoneNum, setQaPhoneNum] = useState<string>("0901234567");
   const [qaSmsText, setQaSmsText] = useState<string>("Ma OTP TAKI cua ban la 482910");
+  const [wifiAddr, setWifiAddr] = useState<string>("192.168.1.50:5555");
+  const [directKeyboardOn, setDirectKeyboardOn] = useState<boolean>(false);
+  const [recordingMp4, setRecordingMp4] = useState<boolean>(false);
+  const [newDevPreset, setNewDevPreset] = useState<string>("compact");
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -351,6 +355,48 @@ export function App() {
   const readyCount = devices.filter((d) => d.state === "READY").length;
   const errorCount = devices.filter((d) => d.state === "ERROR" || d.state === "UNKNOWN").length;
   const proxyErrorCount = devices.filter((d) => d.networkHealth === "FAILED").length;
+
+  // Bắt phím trực tiếp từ bàn phím Mac gửi thẳng tới máy Android đang giữ quyền (Màn hình 05)
+  useEffect(() => {
+    if (!directKeyboardOn || screen !== "control" || !selectedDevice || !activeLease?.token) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const keyMap: Record<string, string> = {
+        Enter: "KEYCODE_ENTER",
+        Backspace: "KEYCODE_DEL",
+        Escape: "KEYCODE_BACK",
+        ArrowUp: "KEYCODE_DPAD_UP",
+        ArrowDown: "KEYCODE_DPAD_DOWN",
+        ArrowLeft: "KEYCODE_DPAD_LEFT",
+        ArrowRight: "KEYCODE_DPAD_RIGHT",
+        Tab: "KEYCODE_TAB",
+      };
+      if (keyMap[e.key]) {
+        e.preventDefault();
+        void api
+          .sendInput(selectedDevice.id, {
+            leaseToken: activeLease.token,
+            generation: selectedDevice.generation,
+            kind: "key",
+            keyCode: keyMap[e.key],
+          })
+          .then(() => setFrameBump((b) => b + 1));
+      } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        void api
+          .sendInput(selectedDevice.id, {
+            leaseToken: activeLease.token,
+            generation: selectedDevice.generation,
+            kind: "text",
+            text: e.key,
+          })
+          .then(() => setFrameBump((b) => b + 1));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [directKeyboardOn, screen, selectedDevice, activeLease]);
 
   async function runWithFeedback(fn: () => Promise<void>, successText: string) {
     setErrorMsg(null);
@@ -749,6 +795,27 @@ export function App() {
                   onClick={() => runBatchAction("probe", devices.map((d) => d.id))}
                 >
                   <Network size={18} /> Đo mạng tất cả
+                </button>
+              </div>
+              <div className="row" style={{ marginTop: 14, paddingTop: 12, borderTop: "1px dashed var(--border)" }}>
+                <strong>Kết nối điện thoại Android thật qua Wi-Fi (không cần dây USB):</strong>
+                <input
+                  className="input mono"
+                  style={{ width: 210 }}
+                  value={wifiAddr}
+                  onChange={(e) => setWifiAddr(e.target.value)}
+                  placeholder="192.168.1.50:5555"
+                />
+                <button
+                  className="btn btn-primary"
+                  onClick={() =>
+                    runWithFeedback(
+                      () => api.connectWifiDevice(wifiAddr).then(() => {}),
+                      `Đã kết nối máy Android thật qua Wi-Fi (${wifiAddr})`,
+                    )
+                  }
+                >
+                  📶 Ghép máy Wi-Fi
                 </button>
               </div>
             </div>
@@ -1315,6 +1382,15 @@ export function App() {
                 </select>
               </label>
               <label className="field-label">
+                Bộ mẫu kích thước màn hình thiết bị (QA Form Factor)
+                <select className="select" value={newDevPreset} onChange={(e) => setNewDevPreset(e.target.value)}>
+                  <option value="compact">Compact QA (720×1280 • 320 dpi — nhẹ, chạy nhiều máy)</option>
+                  <option value="pixel8">Pixel 8 (1080×2400 • 420 dpi)</option>
+                  <option value="s24">Galaxy S24 (1080×2340 • 420 dpi)</option>
+                  <option value="tablet">Android Tablet (1600×2560 • 320 dpi)</option>
+                </select>
+              </label>
+              <label className="field-label">
                 RAM (MB) — Dự kiến dung lượng đĩa: 12 GB độc lập
                 <input
                   type="number"
@@ -1342,14 +1418,22 @@ export function App() {
                   className="btn btn-lg btn-primary"
                   onClick={() =>
                     runWithFeedback(
-                      () =>
-                        api.createDevice({
+                      () => {
+                        const presetMap: Record<string, { width: number; height: number; dpi: number }> = {
+                          compact: { width: 720, height: 1280, dpi: 320 },
+                          pixel8: { width: 1080, height: 2400, dpi: 420 },
+                          s24: { width: 1080, height: 2340, dpi: 420 },
+                          tablet: { width: 1600, height: 2560, dpi: 320 },
+                        };
+                        const dims = presetMap[newDevPreset] || presetMap.compact;
+                        return api.createDevice({
                           id: newDevId,
                           name: newDevName,
                           provider: newDevProvider,
                           networkProfileId: newDevProfile || undefined,
-                          spec: { ramMb: newDevRam },
-                        }),
+                          spec: { ramMb: newDevRam, ...dims },
+                        });
+                      },
                       `Đã tạo thiết bị ${newDevName} (${newDevId})`,
                     )
                   }
@@ -1635,6 +1719,93 @@ export function App() {
                         }
                       >
                         📺 Mở scrcpy 60 FPS
+                      </button>
+                      <button
+                        className="btn btn-danger"
+                        disabled={recordingMp4}
+                        onClick={async () => {
+                          setRecordingMp4(true);
+                          setErrorMsg(null);
+                          try {
+                            const blob = await api.recordScreenMp4(selectedDevice.id, 5);
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${selectedDevice.id}-recording.mp4`;
+                            a.click();
+                            setNotice(`Đã ghi hình 5 giây và tải xuống ${selectedDevice.id}-recording.mp4`);
+                          } catch (err: any) {
+                            setErrorMsg(err?.message || "Ghi hình MP4 thất bại.");
+                          } finally {
+                            setRecordingMp4(false);
+                          }
+                        }}
+                      >
+                        {recordingMp4 ? "⏺ Đang ghi 5s..." : "⏺ Ghi hình MP4 (5s)"}
+                      </button>
+                      <button
+                        className={`btn ${directKeyboardOn ? "btn-success" : ""}`}
+                        disabled={!activeLease?.token}
+                        onClick={() => setDirectKeyboardOn((v) => !v)}
+                      >
+                        {directKeyboardOn ? "⌨️ Bàn phím trực tiếp: BẬT" : "⌨️ Bàn phím trực tiếp: TẮT"}
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.applySensors(selectedDevice.id, { shake: true }),
+                            `Đã mô phỏng lắc máy (gia tốc kế) trên ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        📳 Lắc máy
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.applySensors(selectedDevice.id, { fingerprintId: 1 }),
+                            `Đã chạm vân tay QA (#1) trên ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        👆 Vân tay QA #1
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.applySensors(selectedDevice.id, { lightLux: 15000 }),
+                            `Đã đặt cảm biến ánh sáng Ngoài trời (15.000 lux)`,
+                          )
+                        }
+                      >
+                        ☀️ Ngoài trời
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.applySensors(selectedDevice.id, { lightLux: 10 }),
+                            `Đã đặt cảm biến ánh sáng Ban đêm (10 lux)`,
+                          )
+                        }
+                      >
+                        🌙 Ban đêm
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.applySensors(selectedDevice.id, { proximityCm: 0 }),
+                            `Đã đặt cảm biến tiệm cận Áp tai (0 cm)`,
+                          )
+                        }
+                      >
+                        📞 Áp tai (0cm)
                       </button>
                     </div>
                     <div className="row" style={{ marginTop: 4 }}>
