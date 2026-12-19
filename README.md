@@ -21,6 +21,15 @@
 ### Trợ lý AI tiếng Việt (Mặc định tắt AI từ xa)
 ![10 Trợ lý AI](docs/images/10-ai-assistant.png)
 
+### Mô phỏng môi trường QA (GPS, Mạng, Pin, Xoay, FPS) áp dụng đồng loạt cho 4 máy
+![Môi trường QA đồng loạt](docs/images/06-multi-control-qa-env.png)
+
+### Kéo-thả cài APK hàng loạt & Đồng bộ Thư viện ảnh Gallery
+![07 Ứng dụng và Tệp](docs/images/07-apps-batch-apk.png)
+
+### Màn hình Hướng dẫn sử dụng tích hợp sẵn trong ứng dụng
+Trong thanh điều hướng trái có mục **Hướng dẫn sử dụng** trình bày quy trình 4 bước từ máy sạch, bảng thao tác chuột & bàn phím trực tiếp (`Click`, `Giữ lâu ≥ 0.5s`, `Kéo vuốt`, `Cuộn con lăn chuột`, `⌨️ Bàn phím trực tiếp`), hướng dẫn ghép điện thoại Android thật qua USB/Wi-Fi và nút nhảy nhanh tới từng màn hình chức năng.
+
 ---
 
 ## Khởi chạy nhanh

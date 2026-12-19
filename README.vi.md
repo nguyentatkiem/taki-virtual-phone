@@ -31,6 +31,19 @@ Chuyển câu lệnh tiếng Việt thành kế hoạch kiểm thử có cấu t
 
 ![Màn hình 10 Trợ lý AI tiếng Việt](docs/images/10-ai-assistant.png)
 
+### 6. Mô phỏng môi trường QA đồng loạt (GPS, Mạng, Pin, Xoay, Luồng MJPEG)
+Áp dụng GPS (Hà Nội/TP.HCM/Đà Nẵng/Singapore), tốc độ mạng (Wi-Fi/4G/3G/2G), pin/sạc, xoay màn hình và luồng video liên tục `multipart/x-mixed-replace` trực tiếp xuống toàn bộ máy đang chọn.
+
+![Môi trường QA áp dụng đồng loạt cho 4 máy Android thật](docs/images/06-multi-control-qa-env.png)
+
+### 7. Kéo-thả cài APK hàng loạt & Đồng bộ Thư viện ảnh Gallery
+Kéo thả tệp `.apk` để cài song song lên nhiều máy hoặc kéo thả ảnh/video (`.jpg/.png/.mp4`) đẩy thẳng vào `/sdcard/Pictures/TAKI/` kèm `MEDIA_SCANNER_SCAN_FILE` để hiện ngay trong ứng dụng Ảnh Android.
+
+![Màn hình 07 Ứng dụng và Tệp](docs/images/07-apps-batch-apk.png)
+
+### 8. Màn hình Hướng dẫn sử dụng tích hợp sẵn
+Mục **Hướng dẫn sử dụng** ngay trong thanh điều hướng trái hướng dẫn 4 bước bắt đầu nhanh, bảng thao tác chuột & bàn phím trực tiếp (`Long-Press`, `Wheel Scroll`, `⌨️ Bàn phím trực tiếp`), cách bật USB Debugging / Wireless Debugging ghép điện thoại Android thật và nút mở nhanh từng khu vực.
+
 ---
 
 ## Kiến trúc thư mục

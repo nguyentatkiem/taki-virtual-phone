@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Archive,
+  BookOpen,
   Bot,
   CheckCircle2,
   FileBarChart2,
@@ -42,7 +43,8 @@ type ScreenId =
   | "scripts"
   | "ai"
   | "reports"
-  | "workers";
+  | "workers"
+  | "guide";
 
 const NAV_GROUPS: Array<{
   heading: string;
@@ -74,6 +76,7 @@ const NAV_GROUPS: Array<{
       { id: "reports", label: "11 Báo cáo", icon: <FileBarChart2 size={18} /> },
       { id: "workers", label: "12 Máy chủ", icon: <Server size={18} /> },
       { id: "setup", label: "01 Thiết lập SDK", icon: <Settings size={18} /> },
+      { id: "guide", label: "Hướng dẫn sử dụng", icon: <BookOpen size={18} /> },
     ],
   },
 ];
@@ -2678,6 +2681,143 @@ export function App() {
             ) : (
               <p className="muted">Đang quét môi trường...</p>
             )}
+          </div>
+        )}
+
+        {/* HƯỚNG DẪN SỬ DỤNG */}
+        {screen === "guide" && (
+          <div style={{ display: "grid", gap: 18 }}>
+            <div className="card">
+              <h3>Bắt đầu nhanh trong 4 bước (từ máy sạch)</h3>
+              <div className="grid-4">
+                <div className="card" style={{ background: "#f8fafc" }}>
+                  <div className="badge ok" style={{ marginBottom: 8 }}>Bước 1</div>
+                  <strong>Kiểm tra môi trường</strong>
+                  <p className="muted">
+                    Mở mục <strong>01 Thiết lập SDK</strong> hoặc chạy <code className="mono">pnpm run doctor</code> để xác nhận <code>adb</code>, <code>emulator</code>, <code>scrcpy</code>, <code>gost</code> đã sẵn sàng.
+                  </p>
+                  <button className="btn btn-primary" onClick={() => setScreen("setup")}>
+                    Mở 01 Thiết lập SDK
+                  </button>
+                </div>
+
+                <div className="card" style={{ background: "#f8fafc" }}>
+                  <div className="badge ok" style={{ marginBottom: 8 }}>Bước 2</div>
+                  <strong>Tạo máy ảo hoặc ghép máy thật</strong>
+                  <p className="muted">
+                    Bấm <strong>Tạo nhanh TAKI-01 &amp; TAKI-02</strong>, tạo 4 máy, hoặc bấm <strong>Quét máy Android thật (USB)</strong> / <strong>Ghép máy Wi-Fi</strong>.
+                  </p>
+                  <button className="btn btn-success" onClick={() => setScreen("overview")}>
+                    Mở 02 Tổng quan
+                  </button>
+                </div>
+
+                <div className="card" style={{ background: "#f8fafc" }}>
+                  <div className="badge ok" style={{ marginBottom: 8 }}>Bước 3</div>
+                  <strong>Gắn Proxy độc lập &amp; Đo mạng</strong>
+                  <p className="muted">
+                    Tạo hồ sơ proxy HTTP/HTTPS/SOCKS5 (mật khẩu lưu Keychain) và bấm <strong>Đo mạng</strong> để xác minh IP từng máy không lẫn nhau.
+                  </p>
+                  <button className="btn btn-warn" onClick={() => setScreen("network")}>
+                    Mở 06 Mạng &amp; Proxy
+                  </button>
+                </div>
+
+                <div className="card" style={{ background: "#f8fafc" }}>
+                  <div className="badge ok" style={{ marginBottom: 8 }}>Bước 4</div>
+                  <strong>Điều khiển đồng bộ nhiều máy</strong>
+                  <p className="muted">
+                    Vào <strong>Điều khiển nhiều máy</strong>, bấm <strong>Giữ quyền tất cả</strong> rồi chạm, vuốt, cuộn chuột hoặc gửi chữ đồng loạt trên luồng hình ảnh trực tiếp.
+                  </p>
+                  <button className="btn btn-primary" onClick={() => setScreen("multicontrol")}>
+                    Mở Điều khiển nhiều máy
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="card">
+                <h3>Thao tác chuột &amp; bàn phím như cầm máy thật</h3>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Thao tác trên máy tính</th>
+                      <th>Hành động trên Android</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Click ngắn</strong> lên khung màn hình</td>
+                      <td>Chạm (Tap) đúng tọa độ chuẩn hóa [0..1]</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Giữ chuột ≥ 0.5 giây</strong></td>
+                      <td>Giữ lâu (Long-Press) mở menu ngữ cảnh / kéo icon</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Kéo chuột (≥ 18px)</strong></td>
+                      <td>Vuốt (Swipe) theo hướng kéo trên mọi máy đang đồng bộ</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Cuộn con lăn chuột (Wheel)</strong></td>
+                      <td>Cuộn trang lên/xuống mượt trực tiếp trên màn hình</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Bật ⌨️ Bàn phím trực tiếp</strong> (Màn hình 05)</td>
+                      <td>Gõ chữ, <code>Enter</code>, <code>Backspace</code>, <code>Esc</code> (Back) và phím mũi tên trực tiếp</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="card">
+                <h3>Hướng dẫn ghép điện thoại Android thật (USB &amp; Wi-Fi)</h3>
+                <ol style={{ paddingLeft: 20, margin: "8px 0 14px", display: "grid", gap: 8 }}>
+                  <li>Trên điện thoại Android thật, vào <strong>Cài đặt → Giới thiệu điện thoại</strong>, chạm 7 lần vào <strong>Số bản dựng (Build number)</strong> để bật Tùy chọn nhà phát triển.</li>
+                  <li>Bật <strong>Gỡ lỗi USB (USB Debugging)</strong> nếu cắm cáp, hoặc bật <strong>Gỡ lỗi không dây (Wireless Debugging)</strong> nếu dùng Wi-Fi cùng mạng LAN.</li>
+                  <li>
+                    <strong>Cách USB:</strong> Cắm cáp vào máy Mac, bấm <strong>Cho phép</strong> trên điện thoại rồi bấm nút <strong>Quét máy Android thật (USB)</strong> ở 02 Tổng quan.
+                  </li>
+                  <li>
+                    <strong>Cách Wi-Fi:</strong> Xem địa chỉ <code className="mono">IP:Port</code> trên điện thoại, nhập vào ô <strong>Ghép máy Wi-Fi</strong> rồi bấm <strong>📶 Ghép máy Wi-Fi</strong>.
+                  </li>
+                </ol>
+                <div className="alert info">
+                  Bảo mật mặc định: Control Plane chỉ mở trên 127.0.0.1, mật khẩu proxy lưu Keychain/AES-256-GCM và Trợ lý AI từ xa mặc định TẮT.
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h3>Cài APK hàng loạt, Đẩy ảnh vào Gallery &amp; Mô phỏng QA</h3>
+              <div className="grid-2">
+                <div>
+                  <p className="muted">
+                    • <strong>Kéo-thả APK &amp; Ảnh/Video:</strong> Vào mục <strong>07 Ứng dụng &amp; Tệp</strong> để kéo thả tệp <code>.apk</code> cài đồng loạt hoặc ảnh/video (<code>.jpg/.png/.mp4</code>) hiện ngay trong Thư viện Ảnh Android.
+                  </p>
+                  <p className="muted">
+                    • <strong>Ghi hình MP4 &amp; scrcpy 60 FPS:</strong> Tại <strong>05 Điều khiển 1 máy</strong> có nút <code>⏺ Ghi hình MP4 (5s)</code> tải video bug repro và nút <code>📺 Mở scrcpy 60 FPS</code>.
+                  </p>
+                </div>
+                <div>
+                  <p className="muted">
+                    • <strong>Mô phỏng môi trường QA:</strong> Đổi GPS (Hà Nội / TP.HCM / Đà Nẵng / Singapore), mạng (Wi-Fi / 4G / 3G / 2G), pin, xoay màn hình, lắc máy, cảm biến ánh sáng/tiệm cận, vân tay #1, cuộc gọi đến &amp; SMS OTP.
+                  </p>
+                  <div className="row" style={{ marginTop: 10 }}>
+                    <button className="btn btn-primary" onClick={() => setScreen("apps")}>
+                      Mở 07 Ứng dụng &amp; Tệp
+                    </button>
+                    <button className="btn" onClick={() => setScreen("control")}>
+                      Mở 05 Điều khiển 1 máy
+                    </button>
+                    <button className="btn" onClick={() => setScreen("ai")}>
+                      Mở 10 Trợ lý AI
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </main>
