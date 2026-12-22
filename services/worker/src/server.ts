@@ -650,6 +650,57 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     }
   });
 
+  // --- TỐI ƯU NÓNG KHÔNG CẦN KHỞI ĐỘNG LẠI (ANIMATION 0.5x, DPI/SIZE, WI-FI SELF-HEAL) ---
+  app.post("/internal/device/optimize", async (req) => {
+    const body = req.body as {
+      serial: string;
+      animationScale?: number;
+      width?: number;
+      height?: number;
+      dpi?: number;
+      healWifi?: boolean;
+    };
+    const adbBin = await resolveAdbBin();
+    const applied: string[] = [];
+
+    if (typeof body.animationScale === "number") {
+      const val = String(Math.max(0, Math.min(2, body.animationScale)));
+      await execSafe(adbBin, ["-s", body.serial, "shell", "settings", "put", "global", "window_animation_scale", val], 4000);
+      await execSafe(adbBin, ["-s", body.serial, "shell", "settings", "put", "global", "transition_animation_scale", val], 4000);
+      await execSafe(adbBin, ["-s", body.serial, "shell", "settings", "put", "global", "animator_duration_scale", val], 4000);
+      applied.push(`animation(${val}x)`);
+    }
+    if (body.width && body.height) {
+      await execSafe(adbBin, ["-s", body.serial, "shell", "wm", "size", `${body.width}x${body.height}`], 4000);
+      applied.push(`size(${body.width}x${body.height})`);
+    }
+    if (body.dpi) {
+      await execSafe(adbBin, ["-s", body.serial, "shell", "wm", "density", String(body.dpi)], 4000);
+      applied.push(`dpi(${body.dpi})`);
+    }
+    if (body.healWifi !== false) {
+      await execSafe(adbBin, ["-s", body.serial, "shell", "svc", "wifi", "enable"], 4000).catch(() => {});
+      applied.push("wifi(enabled)");
+    }
+    frameCache.delete(body.serial);
+    return { ok: true, applied };
+  });
+
+  // --- XEM LOGCAT TRỰC TIẾP CÓ BỘ LỌC ---
+  app.get("/internal/device/logcat", async (req) => {
+    const q = req.query as { serial?: string; lines?: string; filter?: string };
+    if (!q.serial) throw new TakiError("VALIDATION_ERROR", "Thiếu tham số serial.");
+    const lines = Math.max(10, Math.min(500, Number(q.lines || 120)));
+    const adbBin = await resolveAdbBin();
+    const { stdout } = await execSafe(adbBin, ["-s", q.serial, "logcat", "-d", "-t", String(lines)], 8000);
+    let rows = stdout.split("\n").filter(Boolean);
+    if (q.filter && q.filter.trim()) {
+      const kw = q.filter.trim().toLowerCase();
+      rows = rows.filter((line) => line.toLowerCase().includes(kw));
+    }
+    return { serial: q.serial, count: rows.length, lines: rows };
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };

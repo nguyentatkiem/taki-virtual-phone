@@ -24,6 +24,7 @@
     "acceptance:m1": "tsx scripts/acceptance-m1.ts",
     "package:mac": "pnpm --filter @taki/web build && pnpm --filter @taki/desktop package:mac",
     "openapi:gen": "tsx scripts/generate-openapi.ts",
+    "taki": "tsx scripts/taki-cli.ts",
     "db:migrate": "tsx services/control/src/db/migrate-cli.ts"
   },
   "devDependencies": {

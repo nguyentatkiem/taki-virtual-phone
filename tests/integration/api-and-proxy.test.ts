@@ -249,5 +249,26 @@ describe("Kiểm thử tích hợp Control Plane + 2 Proxy thật + Bằng chứ
     const reconRes = await ctx.app.inject({ method: "POST", url: "/v1/reconcile" });
     expect(reconRes.statusCode).toBe(200);
     expect(reconRes.json()).toHaveProperty("cleanedSessions");
+
+    // Nhân bản 2 máy từ dev_b (chỉ cấu hình)
+    const cloneRes = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/devices/dev_b/clone",
+      payload: { count: 2, prefix: "TAKI-Clone", includeData: false },
+    });
+    expect(cloneRes.statusCode).toBe(201);
+    expect(cloneRes.json().count).toBe(2);
+    expect(cloneRes.json().clones[0].name).toBe("TAKI-Clone-01");
+    expect(cloneRes.json().clones[1].name).toBe("TAKI-Clone-02");
+
+    // Thử bật dev_b khi chưa có worker -> lưu lastError bền vững trên thiết bị
+    const devLatest = ctx.store.getDevice("dev_b")!;
+    const failStart = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/devices/dev_b/actions",
+      payload: { action: "start", revision: devLatest.revision },
+    });
+    expect(failStart.statusCode).toBe(503);
+    expect(ctx.store.getDevice("dev_b")?.lastError).toContain("không trực tuyến");
   });
 });

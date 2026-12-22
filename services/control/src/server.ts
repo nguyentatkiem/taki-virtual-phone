@@ -424,10 +424,11 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
 
       if (!workerResult) {
         // Không giả lập máy chạy khi chưa có worker thật kết nối!
-        store.updateDeviceState(device.id, { state: "ERROR" });
+        const errMsg = `Worker '${device.workerId}' không trực tuyến. Hãy khởi động worker trên Mac/Linux có Android SDK.`;
+        store.updateDeviceState(device.id, { state: "ERROR", lastError: errMsg });
         store.updateJob(jobId, {
           state: "failed",
-          error: `Worker '${device.workerId}' không trực tuyến. Hãy khởi động worker trên Mac/Linux có Android SDK.`,
+          error: errMsg,
         });
         throw new TakiError(
           "WORKER_UNAVAILABLE",
@@ -1445,6 +1446,166 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
       }),
     );
     return { requestId, results };
+  });
+
+  // --- NHÂN BẢN MÁY (CLONE 1–20 BẢN) CÓ KIỂM TRA Ổ CỨNG & ROLLBACK KHI LỖI ---
+  app.post("/v1/devices/:id/clone", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { count?: number; prefix?: string; includeData?: boolean }) ?? {};
+    const source = store.getDevice(id);
+    if (!source) throw new TakiError("NOT_FOUND", `Không tìm thấy máy nguồn ${id}`);
+    if (source.state === "READY" || source.state === "STARTING") {
+      throw new TakiError("DEVICE_RUNNING", "Hãy tắt máy nguồn trước khi nhân bản để đảm bảo toàn vẹn dữ liệu.");
+    }
+
+    const count = Math.max(1, Math.min(20, Math.round(body.count ?? 1)));
+    const includeData = Boolean(body.includeData);
+    const estimatedPerCloneGb = includeData ? Math.max(1, source.spec.diskGb || 2) : 0.05;
+    const requiredGb = Number((count * estimatedPerCloneGb).toFixed(2));
+
+    let freeDiskGb: number | null = null;
+    try {
+      const stat = fs.statfsSync(dataRoot);
+      freeDiskGb = Number(((stat.bavail * stat.bsize) / 1024 ** 3).toFixed(2));
+    } catch {
+      freeDiskGb = null;
+    }
+
+    if (freeDiskGb !== null && includeData && freeDiskGb < requiredGb + 1) {
+      throw new TakiError(
+        "VALIDATION_ERROR",
+        `Không đủ dung lượng ổ cứng để nhân bản ${count} máy kèm dữ liệu (cần ~${requiredGb} GB, hiện trống ${freeDiskGb} GB). Hãy giảm số lượng hoặc chọn nhân bản chỉ cấu hình.`,
+      );
+    }
+
+    const prefix = (body.prefix || `${source.name}-clone`).trim();
+    const createdIds: string[] = [];
+    const clones = [];
+    try {
+      for (let i = 1; i <= count; i += 1) {
+        const suffix = `${String(i).padStart(2, "0")}_${crypto.randomBytes(2).toString("hex")}`;
+        const newId = `dev_${crypto.randomBytes(4).toString("hex")}`;
+        const cloned = store.createDevice(
+          {
+            id: newId,
+            name: `${prefix}-${String(i).padStart(2, "0")}`,
+            provider: source.provider,
+            workerId: source.workerId,
+            runtimeName: `${source.runtimeName}_c${suffix}`,
+            networkProfileId: source.networkProfileId ?? undefined,
+            spec: { ...source.spec },
+          },
+          path.join(dataRoot, "devices"),
+        );
+        createdIds.push(cloned.id);
+
+        if (includeData && fs.existsSync(source.dataPath)) {
+          fs.mkdirSync(cloned.dataPath, { recursive: true });
+          fs.cpSync(source.dataPath, cloned.dataPath, { recursive: true });
+        }
+        clones.push(cloned);
+      }
+    } catch (err) {
+      // Rollback tự động nếu clone lỗi giữa chừng
+      for (const cid of createdIds) {
+        const c = store.getDevice(cid);
+        if (c) {
+          store.deleteDevice(cid, c.revision);
+          if (fs.existsSync(c.dataPath)) fs.rmSync(c.dataPath, { recursive: true, force: true });
+        }
+      }
+      throw err;
+    }
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.clone",
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { count, includeData, requiredGb, freeDiskGb, createdIds },
+    });
+    events.emit({
+      type: "device.cloned",
+      deviceId: id,
+      requestId,
+      payload: { count, createdIds },
+    });
+    return reply.status(201).send({
+      sourceDeviceId: id,
+      count: clones.length,
+      includeData,
+      estimatedGb: requiredGb,
+      freeDiskGb,
+      clones,
+    });
+  });
+
+  // --- TỐI ƯU NÓNG KHÔNG CẦN KHỞI ĐỘNG LẠI (0.5x ANIMATION, DPI/SIZE) ---
+  app.post("/v1/devices/:id/optimize", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as {
+      animationScale?: number;
+      width?: number;
+      height?: number;
+      dpi?: number;
+      healWifi?: boolean;
+    }) ?? {};
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const workerRes = await callWorker<{ ok: boolean; applied: string[] }>(
+      device.workerId,
+      "/internal/device/optimize",
+      { serial: device.serial, animationScale: body.animationScale ?? 0.5, ...body },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  // --- XEM LOGCAT TRỰC TIẾP CÓ LỌC ---
+  app.get("/v1/devices/:id/logcat", async (req) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { filter?: string; lines?: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+    const qs = new URLSearchParams({
+      serial: device.serial,
+      lines: q.lines || "120",
+      ...(q.filter ? { filter: q.filter } : {}),
+    });
+    const res = await fetch(`${worker.baseUrl.replace(/\/$/, "")}/internal/device/logcat?${qs.toString()}`, {
+      headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" },
+    });
+    if (!res.ok) throw new TakiError("WORKER_UNAVAILABLE", `Không đọc được logcat từ ${device.serial}.`);
+    return res.json();
+  });
+
+  // --- SOI THÔNG TIN APK TRƯỚC KHI CÀI (APK INSPECTOR) ---
+  app.post("/v1/apps/inspect", async (req) => {
+    const body = (req.body as { apkPath?: string }) ?? {};
+    if (!body.apkPath || !fs.existsSync(body.apkPath)) {
+      throw new TakiError("NOT_FOUND", "Không tìm thấy tệp APK tại đường dẫn đã nhập.");
+    }
+    const stat = fs.statSync(body.apkPath);
+    const hash = crypto.createHash("sha256").update(fs.readFileSync(body.apkPath)).digest("hex");
+    return {
+      fileName: path.basename(body.apkPath),
+      sizeBytes: stat.size,
+      sizeMb: Number((stat.size / (1024 * 1024)).toFixed(2)),
+      sha256: hash,
+      validExtension: body.apkPath.toLowerCase().endsWith(".apk"),
+    };
   });
 
   return { app, store, events, secrets };

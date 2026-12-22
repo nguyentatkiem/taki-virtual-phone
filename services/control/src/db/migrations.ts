@@ -186,4 +186,11 @@ export const SQLITE_MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 3,
+    name: "003_device_last_error",
+    sql: `
+      ALTER TABLE devices ADD COLUMN last_error TEXT;
+    `,
+  },
 ];

@@ -180,4 +180,24 @@ export const api = {
         body: JSON.stringify({ deviceIds, fileName, dataBase64 }),
       },
     ),
+  cloneDevice: (deviceId: string, body: { count: number; prefix?: string; includeData: boolean }) =>
+    request<{ clones: any[]; count: number; estimatedGb: number; freeDiskGb: number | null }>(
+      `/devices/${deviceId}/clone`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  optimizeDevice: (deviceId: string, body: { animationScale?: number; width?: number; height?: number; dpi?: number }) =>
+    request<{ ok: boolean; applied: string[] }>(`/devices/${deviceId}/optimize`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getLogcat: (deviceId: string, filter?: string, lines = 120) => {
+    const qs = new URLSearchParams({ lines: String(lines) });
+    if (filter) qs.set("filter", filter);
+    return request<{ serial: string; count: number; lines: string[] }>(`/devices/${deviceId}/logcat?${qs.toString()}`);
+  },
+  inspectApk: (apkPath: string) =>
+    request<{ fileName: string; sizeMb: number; sha256: string; validExtension: boolean }>("/apps/inspect", {
+      method: "POST",
+      body: JSON.stringify({ apkPath }),
+    }),
 };

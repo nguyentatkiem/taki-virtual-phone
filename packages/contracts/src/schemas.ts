@@ -74,6 +74,7 @@ export const DeviceRecordSchema = z.object({
   uiautomatorPort: z.number().int().nullable().optional(),
   networkProfileId: z.string().nullable().optional(),
   pendingNetworkRestart: z.boolean().optional(),
+  lastError: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

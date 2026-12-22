@@ -355,6 +355,7 @@ export class ControlStore {
       networkHealth?: NetworkHealth;
       incrementGeneration?: boolean;
       expectedRevision?: number;
+      lastError?: string | null;
     },
   ): DeviceRecord {
     const current = this.getDevice(deviceId);
@@ -369,16 +370,25 @@ export class ControlStore {
     const nextGen = opts.incrementGeneration ? current.generation + 1 : current.generation;
     const nextRev = current.revision + 1;
     const now = new Date().toISOString();
+    const nextLastError =
+      opts.lastError !== undefined
+        ? opts.lastError
+          ? redactSecrets(opts.lastError)
+          : null
+        : opts.state === "READY"
+          ? null
+          : current.lastError ?? null;
 
     this.db
       .prepare(
-        `UPDATE devices SET state=?, network_health=?, generation=?, revision=?, updated_at=? WHERE id=?`,
+        `UPDATE devices SET state=?, network_health=?, generation=?, revision=?, last_error=?, updated_at=? WHERE id=?`,
       )
       .run(
         opts.state ?? current.state,
         opts.networkHealth ?? current.networkHealth,
         nextGen,
         nextRev,
+        nextLastError,
         now,
         deviceId,
       );
@@ -422,6 +432,7 @@ export class ControlStore {
         row.uiautomator_port !== null && row.uiautomator_port !== undefined ? Number(row.uiautomator_port) : null,
       networkProfileId: row.profile_id ? String(row.profile_id) : null,
       pendingNetworkRestart: Number(row.pending_restart ?? 0) === 1,
+      lastError: row.last_error ? String(row.last_error) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };

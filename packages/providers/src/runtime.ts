@@ -134,6 +134,8 @@ export class AvdRuntimeProvider implements RuntimeProvider {
           4000,
         );
         if (reportedName === input.runtimeName && bootOut.trim() === "1") {
+          // Tự đảm bảo Wi-Fi ảo bật sẵn sau khi boot xong
+          await execSafe(adb, ["-s", serial, "shell", "svc", "wifi", "enable"], 4000).catch(() => {});
           return {
             deviceId: ctx.deviceId,
             state: "READY",
@@ -211,6 +213,8 @@ export class AvdRuntimeProvider implements RuntimeProvider {
     if (serial) {
       try {
         const { adb } = await this.requireTools();
+        // Tắt máy an toàn: flush bộ đệm đĩa (sync) trước khi tắt để bảo toàn userdata và phiên đăng nhập
+        await execSafe(adb, ["-s", serial, "shell", "sync"], 4000).catch(() => {});
         await execSafe(adb, ["-s", serial, "emu", "kill"], 8000);
       } catch {
         // Thử dừng trực tiếp qua PID nếu ADB không phản hồi

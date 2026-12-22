@@ -285,6 +285,11 @@ export function App() {
   const [newDevImage, setNewDevImage] = useState<string>("system-images;android-34;google_apis;arm64-v8a");
   const [mediaUploading, setMediaUploading] = useState<boolean>(false);
   const [mediaBatchResults, setMediaBatchResults] = useState<Array<{ deviceId: string; name: string; ok: boolean; message: string }>>([]);
+  const [cloneCount, setCloneCount] = useState<number>(2);
+  const [cloneIncludeData, setCloneIncludeData] = useState<boolean>(false);
+  const [logcatFilter, setLogcatFilter] = useState<string>("");
+  const [logcatLines, setLogcatLines] = useState<string[]>([]);
+  const [apkInspectInfo, setApkInspectInfo] = useState<{ fileName: string; sizeMb: number; sha256: string } | null>(null);
 
   // Mô phỏng môi trường QA chuẩn Android SDK + kéo thả APK hàng loạt
   const [qaGpsPreset, setQaGpsPreset] = useState<string>("21.0285,105.8542");
@@ -1083,6 +1088,11 @@ export function App() {
                     <div className="muted mono">
                       Mã: {d.id} • Phiên chạy: #{d.generation} • Proxy: {d.networkProfileId || "Trực tiếp"}
                     </div>
+                    {d.lastError && (
+                      <div className="alert err" style={{ padding: "8px 10px", fontSize: 12.5 }}>
+                        <span>Lỗi gần nhất: {d.lastError}</span>
+                      </div>
+                    )}
                     <div
                       style={{
                         height: 140,
@@ -1123,6 +1133,42 @@ export function App() {
                       >
                         Mở máy
                       </button>
+                    </div>
+                    <div className="row" style={{ justifyContent: "space-between", paddingTop: 6, borderTop: "1px dashed var(--border)" }}>
+                      <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                        <input
+                          type="checkbox"
+                          checked={cloneIncludeData}
+                          onChange={(e) => setCloneIncludeData(e.target.checked)}
+                        />
+                        Kèm dữ liệu
+                      </label>
+                      <div className="row" style={{ gap: 6 }}>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          className="input"
+                          style={{ width: 64, minHeight: 36, padding: "4px 8px" }}
+                          value={cloneCount}
+                          onChange={(e) => setCloneCount(Math.max(1, Math.min(20, Number(e.target.value))))}
+                        />
+                        <button
+                          className="btn"
+                          style={{ minHeight: 36, padding: "6px 10px", fontSize: 13 }}
+                          onClick={() =>
+                            runWithFeedback(
+                              () =>
+                                api
+                                  .cloneDevice(d.id, { count: cloneCount, includeData: cloneIncludeData })
+                                  .then(() => {}),
+                              `Đã nhân bản ${cloneCount} máy từ ${d.name}`,
+                            )
+                          }
+                        >
+                          Nhân bản
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1474,6 +1520,7 @@ export function App() {
                 Bộ mẫu kích thước màn hình thiết bị (QA Form Factor)
                 <select className="select" value={newDevPreset} onChange={(e) => setNewDevPreset(e.target.value)}>
                   <option value="compact">Compact QA (720×1280 • 320 dpi — nhẹ, chạy nhiều máy)</option>
+                  <option value="vertical">Ứng dụng dọc chuẩn (720×1600 • 320 dpi — TikTok/Shopee/Zalo)</option>
                   <option value="pixel8">Pixel 8 (1080×2400 • 420 dpi)</option>
                   <option value="s24">Galaxy S24 (1080×2340 • 420 dpi)</option>
                   <option value="tablet">Android Tablet (1600×2560 • 320 dpi)</option>
@@ -1510,6 +1557,7 @@ export function App() {
                       () => {
                         const presetMap: Record<string, { width: number; height: number; dpi: number }> = {
                           compact: { width: 720, height: 1280, dpi: 320 },
+                          vertical: { width: 720, height: 1600, dpi: 320 },
                           pixel8: { width: 1080, height: 2400, dpi: 420 },
                           s24: { width: 1080, height: 2340, dpi: 420 },
                           tablet: { width: 1600, height: 2560, dpi: 320 },
@@ -1937,6 +1985,17 @@ export function App() {
                     </div>
                     <div className="row" style={{ marginTop: 4 }}>
                       <button
+                        className="btn btn-success"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.optimizeDevice(selectedDevice.id, { animationScale: 0.5 }).then(() => {}),
+                            `Đã tối ưu mượt (hoạt ảnh 0.5× + tự bật Wi-Fi) cho ${selectedDevice.name} không cần khởi động lại`,
+                          )
+                        }
+                      >
+                        ⚡ Tối ưu mượt 0.5×
+                      </button>
+                      <button
                         className="btn btn-warn"
                         onClick={() =>
                           runWithFeedback(() => api.probeNetwork(selectedDevice.id), `Đã đo kiểm tra mạng cho ${selectedDevice.name}`)
@@ -1945,12 +2004,49 @@ export function App() {
                         <Network size={17} /> Đo mạng máy này
                       </button>
                       <button className="btn" onClick={() => setScreen("apps")}>
-                        <FolderUp size={17} /> Cài APK & Tệp
+                        <FolderUp size={17} /> Cài APK &amp; Tệp
                       </button>
                       <button className="btn" onClick={() => setScreen("snapshots")}>
                         <Archive size={17} /> Tạo bản lưu
                       </button>
                     </div>
+                    <div className="row" style={{ marginTop: 6 }}>
+                      <input
+                        className="input mono"
+                        style={{ flex: 1 }}
+                        value={logcatFilter}
+                        onChange={(e) => setLogcatFilter(e.target.value)}
+                        placeholder="Lọc logcat theo từ khóa (vd: ActivityManager, Error)..."
+                      />
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(async () => {
+                            const res = await api.getLogcat(selectedDevice.id, logcatFilter || undefined, 100);
+                            setLogcatLines(res.lines);
+                          }, `Đã tải logcat từ ${selectedDevice.name}`)
+                        }
+                      >
+                        Xem Logcat
+                      </button>
+                    </div>
+                    {logcatLines.length > 0 && (
+                      <pre
+                        className="mono"
+                        style={{
+                          maxHeight: 160,
+                          overflow: "auto",
+                          background: "#0f172a",
+                          color: "#e2e8f0",
+                          padding: 10,
+                          borderRadius: 10,
+                          margin: 0,
+                          fontSize: 11.5,
+                        }}
+                      >
+                        {logcatLines.join("\n")}
+                      </pre>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2160,6 +2256,17 @@ export function App() {
                 </label>
                 <div className="row">
                   <button
+                    className="btn btn-lg"
+                    onClick={() =>
+                      runWithFeedback(async () => {
+                        const info = await api.inspectApk(apkPath);
+                        setApkInspectInfo(info);
+                      }, "Đã kiểm tra thông tin & SHA-256 của tệp APK")
+                    }
+                  >
+                    Soi thông tin APK
+                  </button>
+                  <button
                     className="btn btn-lg btn-primary"
                     disabled={!selectedDevice}
                     onClick={() =>
@@ -2205,6 +2312,11 @@ export function App() {
                     Gỡ ứng dụng
                   </button>
                 </div>
+                {apkInspectInfo && (
+                  <div className="alert info mono" style={{ fontSize: 12.5 }}>
+                    APK: {apkInspectInfo.fileName} • {apkInspectInfo.sizeMb} MB • SHA-256: {apkInspectInfo.sha256.slice(0, 20)}…
+                  </div>
+                )}
               </div>
             </div>
 
