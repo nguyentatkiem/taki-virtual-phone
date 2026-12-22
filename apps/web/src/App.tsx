@@ -314,6 +314,32 @@ export function App() {
   const [licenseInfo, setLicenseInfo] = useState<any>(null);
   const [licenseInput, setLicenseInput] = useState<string>("");
 
+  // Thanh lệnh nhanh Cmd+K, Macro Recorder, Master-Follower, Live App Manager & File Explorer
+  const [cmdBarOpen, setCmdBarOpen] = useState<boolean>(false);
+  const [cmdText, setCmdText] = useState<string>("wake --all");
+  const [masterFollowerMode, setMasterFollowerMode] = useState<boolean>(false);
+  const [macroRecording, setMacroRecording] = useState<boolean>(false);
+  const [macroSteps, setMacroSteps] = useState<Array<{ delayMs: number; payload: any }>>([]);
+  const [macroLastTs, setMacroLastTs] = useState<number>(0);
+  const [macroLoops, setMacroLoops] = useState<number>(1);
+  const [macroPlaying, setMacroPlaying] = useState<boolean>(false);
+  const [quickUrl, setQuickUrl] = useState<string>("https://taki.vn");
+  const [installedPackages, setInstalledPackages] = useState<string[]>([]);
+  const [explorerDir, setExplorerDir] = useState<string>("/sdcard/Download");
+  const [explorerEntries, setExplorerEntries] = useState<Array<{ name: string; size: string; isDir: boolean; fullPath: string }>>([]);
+
+  // Phím tắt Cmd+K / Ctrl+K mở Thanh lệnh nhanh
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdBarOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("taki_theme", theme);
@@ -642,6 +668,14 @@ export function App() {
       setMultiRipple({ x: payload.x, y: payload.y, ts: Date.now() });
     }
 
+    // Nếu đang bật Ghi Macro thì lưu lại bước kèm độ trễ thực
+    if (macroRecording) {
+      const now = Date.now();
+      const delayMs = macroLastTs > 0 ? Math.min(5000, Math.max(150, now - macroLastTs)) : 0;
+      setMacroSteps((prev) => [...prev, { delayMs, payload }]);
+      setMacroLastTs(now);
+    }
+
     const results: Array<{ deviceId: string; name: string; ok: boolean; msg: string }> = [];
     await Promise.all(
       targets.map(async (d) => {
@@ -777,6 +811,90 @@ export function App() {
     }
   }
 
+  async function replayMacro() {
+    if (macroSteps.length === 0) {
+      setErrorMsg("Chưa có bước nào trong Macro. Hãy bấm 'Ghi thao tác' rồi chạm/vuốt trên màn hình.");
+      return;
+    }
+    setMacroPlaying(true);
+    setErrorMsg(null);
+    try {
+      for (let loop = 1; loop <= macroLoops; loop += 1) {
+        for (const step of macroSteps) {
+          if (step.delayMs > 0) {
+            await new Promise((r) => setTimeout(r, step.delayMs));
+          }
+          await broadcastMultiInput(step.payload);
+        }
+      }
+      setNotice(`Đã phát lại xong Macro (${macroSteps.length} bước × ${macroLoops} vòng) trên ${multiSelectedIds.length} máy.`);
+    } finally {
+      setMacroPlaying(false);
+    }
+  }
+
+  async function executeQuickCommandLine(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const isAll = /--all\b/i.test(trimmed);
+    const cleaned = trimmed.replace(/--all\b/gi, "").trim();
+    const targetIds = isAll
+      ? (multiSelectedIds.length > 0 ? multiSelectedIds : devices.map((d) => d.id))
+      : selectedDevice
+        ? [selectedDevice.id]
+        : devices.slice(0, 1).map((d) => d.id);
+
+    if (targetIds.length === 0) {
+      setErrorMsg("Không có thiết bị đích nào để thực thi lệnh.");
+      return;
+    }
+
+    const parts = cleaned.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+    const cmd = (parts[0] || "").toLowerCase();
+    const arg = parts.slice(1).join(" ").replace(/^"|"$/g, "");
+
+    if (cmd === "swipe") {
+      const dir = arg.toLowerCase();
+      const map: Record<string, any> = {
+        up: { kind: "swipe", x: 0.5, y: 0.78, endX: 0.5, endY: 0.22, durationMs: 250 },
+        down: { kind: "swipe", x: 0.5, y: 0.25, endX: 0.5, endY: 0.78, durationMs: 250 },
+        left: { kind: "swipe", x: 0.82, y: 0.5, endX: 0.18, endY: 0.5, durationMs: 250 },
+        right: { kind: "swipe", x: 0.18, y: 0.5, endX: 0.82, endY: 0.5, durationMs: 250 },
+      };
+      await broadcastMultiInput(map[dir] || map.up);
+      return;
+    }
+    if (cmd === "text") {
+      await broadcastMultiInput({ kind: "text", text: arg });
+      return;
+    }
+
+    const cmdMap: Record<string, string> = {
+      url: "open_url",
+      open: "open_app",
+      clear: "clear_app",
+      "stop-app": "force_stop",
+      wake: "wake_unlock",
+      "notify-open": "notify_open",
+      "notify-close": "notify_close",
+      settings: "open_settings",
+      "stay-awake": arg === "off" ? "stay_awake_off" : "stay_awake_on",
+      airplane: arg === "off" ? "airplane_off" : "airplane_on",
+    };
+
+    const mapped = cmdMap[cmd];
+    if (!mapped) {
+      setErrorMsg(`Lệnh '${cmd}' không hợp lệ. Hỗ trợ: url, open, clear, stop-app, swipe, text, wake, notify-open, notify-close, stay-awake, airplane, settings.`);
+      return;
+    }
+
+    await runWithFeedback(async () => {
+      const res = await api.batchCommand(targetIds, mapped, arg || undefined);
+      setMultiResults(res.results.map((r) => ({ deviceId: r.deviceId, name: r.name, ok: r.ok, msg: r.message })));
+      setFrameBump((b) => b + 1);
+    }, `Đã thực thi lệnh '${trimmed}' trên ${targetIds.length} máy.`);
+  }
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -821,6 +939,13 @@ export function App() {
           <div className="row">
             <StatusBadge state={wsStatus === "connected" ? "online" : wsStatus === "resyncing" ? "DEGRADED" : "offline"} />
             <button
+              className={`btn ${cmdBarOpen ? "btn-primary" : ""}`}
+              onClick={() => setCmdBarOpen((v) => !v)}
+              title="Mở thanh lệnh nhanh (⌘K / Ctrl+K)"
+            >
+              ⌘K Lệnh nhanh
+            </button>
+            <button
               className="btn"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
               title="Đổi giao diện Sáng / Tối"
@@ -855,6 +980,38 @@ export function App() {
           </div>
         )}
         {notice && <div className="alert info">{notice}</div>}
+
+        {cmdBarOpen && (
+          <div className="cmd-bar">
+            <strong style={{ whiteSpace: "nowrap" }}>⌘K Ra lệnh:</strong>
+            <input
+              className="input mono"
+              style={{ flex: 1, minWidth: 280 }}
+              value={cmdText}
+              onChange={(e) => setCmdText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void executeQuickCommandLine(cmdText);
+              }}
+              placeholder='url https://taki.vn --all | open vn.taki.sampleapp --all | wake --all | swipe up --all'
+            />
+            <button className="btn btn-primary" onClick={() => void executeQuickCommandLine(cmdText)}>
+              Thực thi
+            </button>
+            {["wake --all", "notify-open --all", "url https://taki.vn --all", "swipe up --all"].map((preset) => (
+              <button
+                key={preset}
+                className="btn"
+                style={{ minHeight: 36, padding: "4px 10px", fontSize: 12.5 }}
+                onClick={() => {
+                  setCmdText(preset);
+                  void executeQuickCommandLine(preset);
+                }}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* 02 TỔNG QUAN */}
         {screen === "overview" && (
@@ -1252,6 +1409,12 @@ export function App() {
                   <button className="btn btn-lg" onClick={quickCreateFourPhones}>
                     <Zap size={18} /> Tạo nhanh 4 máy (01→04)
                   </button>
+                  <button
+                    className={`btn btn-lg ${masterFollowerMode ? "btn-primary" : ""}`}
+                    onClick={() => setMasterFollowerMode((v) => !v)}
+                  >
+                    {masterFollowerMode ? "Bố cục: 1 Máy chính + Máy phụ" : "Bố cục: Lưới đều"}
+                  </button>
                 </div>
                 <div className="row">
                   <button
@@ -1397,6 +1560,51 @@ export function App() {
                 </button>
               </div>
 
+              {/* Ghi & Phát lại Macro thao tác trực tiếp */}
+              <div className="qa-env-bar">
+                <strong style={{ fontSize: 13.5 }}>Macro thao tác:</strong>
+                <button
+                  className={`btn ${macroRecording ? "btn-danger" : "btn-primary"}`}
+                  onClick={() => {
+                    if (!macroRecording) {
+                      setMacroSteps([]);
+                      setMacroLastTs(0);
+                      setMacroRecording(true);
+                      setNotice("Đang ghi Macro — hãy chạm/vuốt/bấm phím trên màn hình để ghi lại.");
+                    } else {
+                      setMacroRecording(false);
+                      setNotice(`Đã dừng ghi Macro (${macroSteps.length} bước).`);
+                    }
+                  }}
+                >
+                  {macroRecording ? `⏹ Dừng ghi (${macroSteps.length} bước)` : "⏺ Ghi thao tác"}
+                </button>
+                <label className="row" style={{ gap: 6, fontSize: 13.5, fontWeight: 600 }}>
+                  Số vòng:
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    className="input"
+                    style={{ width: 64, minHeight: 38, padding: "4px 8px" }}
+                    value={macroLoops}
+                    onChange={(e) => setMacroLoops(Math.max(1, Math.min(10, Number(e.target.value))))}
+                  />
+                </label>
+                <button
+                  className="btn btn-success"
+                  disabled={macroPlaying || macroSteps.length === 0}
+                  onClick={() => void replayMacro()}
+                >
+                  {macroPlaying ? "Đang phát lại..." : `▶ Phát lại ${macroSteps.length} bước trên ${multiSelectedIds.length} máy`}
+                </button>
+                {macroSteps.length > 0 && (
+                  <button className="btn" onClick={() => setMacroSteps([])}>
+                    Xóa Macro
+                  </button>
+                )}
+              </div>
+
               {multiResults.length > 0 && (
                 <div className="sync-status-strip">
                   {multiResults.map((r) => (
@@ -1409,8 +1617,12 @@ export function App() {
             </div>
 
             <div
-              className="multi-wall-grid"
-              style={{ gridTemplateColumns: `repeat(${multiCols}, minmax(200px, 1fr))` }}
+              className={masterFollowerMode ? "master-follower-layout" : "multi-wall-grid"}
+              style={
+                masterFollowerMode
+                  ? undefined
+                  : { gridTemplateColumns: `repeat(${multiCols}, minmax(200px, 1fr))` }
+              }
             >
               {devices.map((d) => {
                 const isSelected = multiSelectedIds.includes(d.id);
@@ -2151,6 +2363,86 @@ export function App() {
                       >
                         🧹 Dọn app rác
                       </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "wake_unlock").then(() => {}), "Đã đánh thức & mở khóa màn hình")
+                        }
+                      >
+                        🔓 Đánh thức
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "notify_open").then(() => {}), "Đã kéo thanh thông báo")
+                        }
+                      >
+                        🔔 Kéo thông báo
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "notify_close").then(() => {}), "Đã đóng thông báo")
+                        }
+                      >
+                        Đóng thông báo
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "open_settings").then(() => {}), "Đã mở Cài đặt Android")
+                        }
+                      >
+                        ⚙️ Cài đặt Android
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "stay_awake_on").then(() => {}), "Đã bật giữ màn hình luôn sáng")
+                        }
+                      >
+                        💡 Luôn sáng
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "airplane_on").then(() => {}), "Đã bật chế độ Máy bay")
+                        }
+                      >
+                        ✈️ Máy bay Bật
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(() => api.deviceCommand(selectedDevice.id, "airplane_off").then(() => {}), "Đã tắt chế độ Máy bay")
+                        }
+                      >
+                        ✈️ Máy bay Tắt
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
+                      <input
+                        className="input mono"
+                        style={{ flex: 1 }}
+                        value={quickUrl}
+                        onChange={(e) => setQuickUrl(e.target.value)}
+                        placeholder="https://... hoặc deep-link"
+                      />
+                      <button
+                        className="btn btn-primary"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.deviceCommand(selectedDevice.id, "open_url", quickUrl).then(() => {}),
+                            `Đã mở liên kết ${quickUrl} trên ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        🌐 Mở URL
+                      </button>
+                    </div>
+                    <div className="row" style={{ marginTop: 4 }}>
                       <button
                         className="btn btn-warn"
                         onClick={() =>
@@ -2549,6 +2841,139 @@ export function App() {
                 </div>
               </div>
             </div>
+            </div>
+
+            {/* Live App Manager & Android File Explorer */}
+            <div className="grid-2">
+              <div className="card">
+                <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+                  <h3>Trình quản lý Ứng dụng thật ({installedPackages.length})</h3>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!selectedDevice}
+                    onClick={() =>
+                      selectedDevice &&
+                      runWithFeedback(async () => {
+                        const res = await api.listPackages(selectedDevice.id);
+                        setInstalledPackages(res.packages);
+                      }, `Đã quét danh sách app đã cài trên ${selectedDevice.name}`)
+                    }
+                  >
+                    Quét app trên {selectedDevice?.name || "..."}
+                  </button>
+                </div>
+                {installedPackages.length === 0 ? (
+                  <p className="muted">Bấm “Quét app” để liệt kê các ứng dụng bên thứ 3 đã cài trên máy đang chọn.</p>
+                ) : (
+                  <div style={{ maxHeight: 260, overflowY: "auto" }}>
+                    <table className="table">
+                      <tbody>
+                        {installedPackages.map((pkg) => (
+                          <tr key={pkg}>
+                            <td className="mono">{pkg}</td>
+                            <td className="row">
+                              <button
+                                className="btn btn-success"
+                                style={{ minHeight: 34, padding: "4px 10px", fontSize: 12.5 }}
+                                onClick={() =>
+                                  selectedDevice &&
+                                  runWithFeedback(() => api.deviceCommand(selectedDevice.id, "open_app", pkg).then(() => {}), `Đã mở ${pkg}`)
+                                }
+                              >
+                                Mở
+                              </button>
+                              <button
+                                className="btn"
+                                style={{ minHeight: 34, padding: "4px 10px", fontSize: 12.5 }}
+                                onClick={() =>
+                                  selectedDevice &&
+                                  runWithFeedback(() => api.deviceCommand(selectedDevice.id, "force_stop", pkg).then(() => {}), `Đã dừng ${pkg}`)
+                                }
+                              >
+                                Dừng
+                              </button>
+                              <button
+                                className="btn btn-warn"
+                                style={{ minHeight: 34, padding: "4px 10px", fontSize: 12.5 }}
+                                onClick={() =>
+                                  selectedDevice &&
+                                  runWithFeedback(() => api.deviceCommand(selectedDevice.id, "clear_app", pkg).then(() => {}), `Đã xóa dữ liệu ${pkg}`)
+                                }
+                              >
+                                Xóa data
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+                  <h3>Trình duyệt tệp Android</h3>
+                  <div className="row">
+                    <select
+                      className="select"
+                      style={{ width: 200 }}
+                      value={explorerDir}
+                      onChange={(e) => setExplorerDir(e.target.value)}
+                    >
+                      <option value="/sdcard/Download">/sdcard/Download</option>
+                      <option value="/sdcard/Pictures/TAKI">/sdcard/Pictures/TAKI</option>
+                      <option value="/data/local/tmp/taki">/data/local/tmp/taki</option>
+                    </select>
+                    <button
+                      className="btn btn-primary"
+                      disabled={!selectedDevice}
+                      onClick={() =>
+                        selectedDevice &&
+                        runWithFeedback(async () => {
+                          const res = await api.listDeviceFiles(selectedDevice.id, explorerDir);
+                          setExplorerEntries(res.entries);
+                        }, `Đã tải danh sách tệp trong ${explorerDir}`)
+                      }
+                    >
+                      Tải thư mục
+                    </button>
+                  </div>
+                </div>
+                {explorerEntries.length === 0 ? (
+                  <p className="muted">Bấm “Tải thư mục” để xem tệp trong {explorerDir}.</p>
+                ) : (
+                  <div style={{ maxHeight: 260, overflowY: "auto" }}>
+                    <table className="table">
+                      <tbody>
+                        {explorerEntries.map((ent) => (
+                          <tr key={ent.fullPath}>
+                            <td className="mono">{ent.isDir ? `📁 ${ent.name}` : `📄 ${ent.name}`}</td>
+                            <td className="muted mono">{ent.size} B</td>
+                            <td>
+                              {!ent.isDir && selectedDevice && (
+                                <button
+                                  className="btn btn-danger"
+                                  style={{ minHeight: 34, padding: "4px 10px", fontSize: 12.5 }}
+                                  onClick={() =>
+                                    runWithFeedback(async () => {
+                                      await api.deleteDeviceFile(selectedDevice.id, ent.fullPath);
+                                      const res = await api.listDeviceFiles(selectedDevice.id, explorerDir);
+                                      setExplorerEntries(res.entries);
+                                    }, `Đã xóa ${ent.name}`)
+                                  }
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

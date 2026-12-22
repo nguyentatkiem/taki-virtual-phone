@@ -232,4 +232,25 @@ export const api = {
   getLicense: () => request<any>("/system/license"),
   activateLicense: (licenseKey: string) =>
     request<any>("/system/license", { method: "POST", body: JSON.stringify({ licenseKey }) }),
+  deviceCommand: (deviceId: string, command: string, arg?: string) =>
+    request<{ ok: boolean; detail: string }>(`/devices/${deviceId}/command`, {
+      method: "POST",
+      body: JSON.stringify({ command, arg }),
+    }),
+  batchCommand: (deviceIds: string[], command: string, arg?: string) =>
+    request<{ requestId: string; results: Array<{ deviceId: string; name: string; ok: boolean; message: string }> }>(
+      "/devices/batch-command",
+      { method: "POST", body: JSON.stringify({ deviceIds, command, arg }) },
+    ),
+  listPackages: (deviceId: string) =>
+    request<{ serial: string; count: number; packages: string[] }>(`/devices/${deviceId}/packages`),
+  listDeviceFiles: (deviceId: string, dir = "/sdcard/Download") =>
+    request<{ serial: string; dir: string; entries: Array<{ name: string; size: string; isDir: boolean; fullPath: string }> }>(
+      `/devices/${deviceId}/files/list?dir=${encodeURIComponent(dir)}`,
+    ),
+  deleteDeviceFile: (deviceId: string, remotePath: string) =>
+    request<{ ok: boolean; deleted: string }>(
+      `/devices/${deviceId}/files?remotePath=${encodeURIComponent(remotePath)}`,
+      { method: "DELETE" },
+    ),
 };

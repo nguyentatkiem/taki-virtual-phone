@@ -1844,6 +1844,122 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
     return { ...workerRes, deviceId: id, requestId };
   });
 
+  // --- LỆNH ĐIỀU KHIỂN CHUYÊN SÂU (1 MÁY & HÀNG LOẠT) ---
+  app.post("/v1/devices/:id/command", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { command?: string; arg?: string }) ?? {};
+    if (!body.command) throw new TakiError("VALIDATION_ERROR", "Thiếu tên lệnh điều khiển (command).");
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const workerRes = await callWorker<{ ok: boolean; detail: string }>(
+      device.workerId,
+      "/internal/device/command",
+      { serial: device.serial, command: body.command, arg: body.arg },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    store.writeAudit({
+      actor: getActor(req),
+      action: `device.cmd.${body.command}`,
+      target: id,
+      outcome: "ok",
+      requestId,
+      details: { arg: body.arg },
+    });
+    return { ...workerRes, deviceId: id, requestId };
+  });
+
+  app.post("/v1/devices/batch-command", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = (req.body as { deviceIds?: string[]; command?: string; arg?: string }) ?? {};
+    if (!body.deviceIds?.length || !body.command) {
+      throw new TakiError("VALIDATION_ERROR", "Cần truyền deviceIds và command.");
+    }
+    const results = await Promise.all(
+      body.deviceIds.map(async (devId) => {
+        const device = store.getDevice(devId);
+        if (!device) return { deviceId: devId, name: devId, ok: false, message: "Không tìm thấy máy" };
+        if (!device.serial) return { deviceId: devId, name: device.name, ok: false, message: "Máy chưa bật" };
+        try {
+          const res = await callWorker<{ ok: boolean; detail: string }>(
+            device.workerId,
+            "/internal/device/command",
+            { serial: device.serial, command: body.command, arg: body.arg },
+            requestId,
+          );
+          return { deviceId: devId, name: device.name, ok: Boolean(res?.ok), message: res?.detail || "OK" };
+        } catch (err) {
+          return {
+            deviceId: devId,
+            name: device.name,
+            ok: false,
+            message: err instanceof Error ? err.message : "Lỗi thực thi lệnh",
+          };
+        }
+      }),
+    );
+    return { requestId, results };
+  });
+
+  // --- LIVE APP MANAGER & ANDROID FILE EXPLORER ---
+  app.get("/v1/devices/:id/packages", async (req) => {
+    const { id } = req.params as { id: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+    const res = await fetch(
+      `${worker.baseUrl.replace(/\/$/, "")}/internal/apps/list?serial=${encodeURIComponent(device.serial)}`,
+      { headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" } },
+    );
+    if (!res.ok) throw new TakiError("WORKER_UNAVAILABLE", "Không đọc được danh sách ứng dụng.");
+    return res.json();
+  });
+
+  app.get("/v1/devices/:id/files/list", async (req) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { dir?: string };
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const worker = store.getWorker(device.workerId);
+    if (!worker || worker.status !== "online") {
+      throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    }
+    const qs = new URLSearchParams({ serial: device.serial, dir: q.dir || "/sdcard/Download" });
+    const res = await fetch(`${worker.baseUrl.replace(/\/$/, "")}/internal/files/list?${qs.toString()}`, {
+      headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" },
+    });
+    if (!res.ok) throw new TakiError("WORKER_UNAVAILABLE", "Không đọc được danh sách tệp.");
+    return res.json();
+  });
+
+  app.delete("/v1/devices/:id/files", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const q = req.query as { remotePath?: string };
+    if (!q.remotePath) throw new TakiError("VALIDATION_ERROR", "Thiếu tham số remotePath.");
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const res = await callWorker<{ ok: boolean; deleted: string }>(
+      device.workerId,
+      "/internal/files/delete",
+      { serial: device.serial, remotePath: q.remotePath },
+      requestId,
+    );
+    if (!res) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return res;
+  });
+
   // --- XEM LOGCAT TRỰC TIẾP CÓ LỌC ---
   app.get("/v1/devices/:id/logcat", async (req) => {
     const { id } = req.params as { id: string };

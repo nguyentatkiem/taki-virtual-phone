@@ -726,6 +726,146 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     return { ok: true, disabledCount: disabled.length, disabled };
   });
 
+  // --- ĐIỀU KHIỂN HỆ THỐNG CHUYÊN SÂU (ALLOWLIST AN TOÀN, KHÔNG CHẠY SHELL TÙY Ý) ---
+  app.post("/internal/device/command", async (req) => {
+    const body = req.body as {
+      serial: string;
+      command:
+        | "open_url"
+        | "open_app"
+        | "force_stop"
+        | "clear_app"
+        | "wake_unlock"
+        | "notify_open"
+        | "notify_close"
+        | "open_settings"
+        | "stay_awake_on"
+        | "stay_awake_off"
+        | "airplane_on"
+        | "airplane_off";
+      arg?: string;
+    };
+    const adbBin = await resolveAdbBin();
+    const s = body.serial;
+
+    switch (body.command) {
+      case "open_url": {
+        if (!body.arg || !/^https?:\/\/|^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(body.arg)) {
+          throw new TakiError("VALIDATION_ERROR", "URL hoặc deep-link không hợp lệ.");
+        }
+        await execSafe(adbBin, ["-s", s, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", body.arg], 8000);
+        return { ok: true, detail: `Đã mở ${body.arg}` };
+      }
+      case "open_app": {
+        if (!body.arg) throw new TakiError("VALIDATION_ERROR", "Thiếu tên gói ứng dụng.");
+        await execSafe(adbBin, ["-s", s, "shell", "monkey", "-p", body.arg, "-c", "android.intent.category.LAUNCHER", "1"], 8000);
+        return { ok: true, detail: `Đã mở ${body.arg}` };
+      }
+      case "force_stop": {
+        if (!body.arg) throw new TakiError("VALIDATION_ERROR", "Thiếu tên gói ứng dụng.");
+        await execSafe(adbBin, ["-s", s, "shell", "am", "force-stop", body.arg], 6000);
+        return { ok: true, detail: `Đã buộc dừng ${body.arg}` };
+      }
+      case "clear_app": {
+        if (!body.arg) throw new TakiError("VALIDATION_ERROR", "Thiếu tên gói ứng dụng.");
+        await execSafe(adbBin, ["-s", s, "shell", "pm", "clear", body.arg], 8000);
+        return { ok: true, detail: `Đã xóa dữ liệu ${body.arg}` };
+      }
+      case "wake_unlock": {
+        await execSafe(adbBin, ["-s", s, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], 4000);
+        await execSafe(adbBin, ["-s", s, "shell", "wm", "dismiss-keyguard"], 4000).catch(() => {});
+        return { ok: true, detail: "Đã đánh thức & mở khóa màn hình" };
+      }
+      case "notify_open": {
+        await execSafe(adbBin, ["-s", s, "shell", "cmd", "statusbar", "expand-notifications"], 4000);
+        return { ok: true, detail: "Đã kéo thanh thông báo" };
+      }
+      case "notify_close": {
+        await execSafe(adbBin, ["-s", s, "shell", "cmd", "statusbar", "collapse"], 4000);
+        return { ok: true, detail: "Đã đóng thanh thông báo" };
+      }
+      case "open_settings": {
+        await execSafe(adbBin, ["-s", s, "shell", "am", "start", "-a", "android.settings.SETTINGS"], 5000);
+        return { ok: true, detail: "Đã mở Cài đặt Android" };
+      }
+      case "stay_awake_on": {
+        await execSafe(adbBin, ["-s", s, "shell", "svc", "power", "stayon", "true"], 4000);
+        return { ok: true, detail: "Đã bật giữ màn hình luôn sáng" };
+      }
+      case "stay_awake_off": {
+        await execSafe(adbBin, ["-s", s, "shell", "svc", "power", "stayon", "false"], 4000);
+        return { ok: true, detail: "Đã tắt giữ màn hình luôn sáng" };
+      }
+      case "airplane_on": {
+        await execSafe(adbBin, ["-s", s, "shell", "cmd", "connectivity", "airplane-mode", "enable"], 5000);
+        return { ok: true, detail: "Đã bật chế độ Máy bay" };
+      }
+      case "airplane_off": {
+        await execSafe(adbBin, ["-s", s, "shell", "cmd", "connectivity", "airplane-mode", "disable"], 5000);
+        return { ok: true, detail: "Đã tắt chế độ Máy bay" };
+      }
+      default:
+        throw new TakiError("VALIDATION_ERROR", "Lệnh điều khiển không nằm trong danh sách cho phép.");
+    }
+  });
+
+  // --- LIỆT KÊ ỨNG DỤNG BÊN THỨ 3 ĐÃ CÀI (LIVE APP MANAGER) ---
+  app.get("/internal/apps/list", async (req) => {
+    const q = req.query as { serial?: string };
+    if (!q.serial) throw new TakiError("VALIDATION_ERROR", "Thiếu serial.");
+    const adbBin = await resolveAdbBin();
+    const { stdout } = await execSafe(adbBin, ["-s", q.serial, "shell", "pm", "list", "packages", "-3"], 8000);
+    const packages = stdout
+      .split("\n")
+      .map((l) => l.trim().replace(/^package:/, ""))
+      .filter(Boolean)
+      .sort();
+    return { serial: q.serial, count: packages.length, packages };
+  });
+
+  // --- TRÌNH DUYỆT TỆP TRÊN ANDROID (GIỚI HẠN THƯ MỤC AN TOÀN) ---
+  app.get("/internal/files/list", async (req) => {
+    const q = req.query as { serial?: string; dir?: string };
+    if (!q.serial) throw new TakiError("VALIDATION_ERROR", "Thiếu serial.");
+    const dir = q.dir || "/sdcard/Download";
+    const allowedDirs = ["/sdcard/Download", "/sdcard/Pictures/TAKI", "/data/local/tmp/taki"];
+    if (!allowedDirs.some((a) => dir === a || dir.startsWith(`${a}/`))) {
+      throw new TakiError("VALIDATION_ERROR", `Chỉ cho phép duyệt các thư mục: ${allowedDirs.join(", ")}`);
+    }
+    const adbBin = await resolveAdbBin();
+    const { stdout } = await execSafe(adbBin, ["-s", q.serial, "shell", "ls", "-la", dir], 6000).catch(() => ({
+      stdout: "",
+      stderr: "",
+    }));
+    const entries = stdout
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("total "))
+      .map((line) => {
+        const parts = line.split(/\s+/);
+        const name = parts.slice(7).join(" ");
+        return {
+          name,
+          size: parts[4] || "0",
+          isDir: line.startsWith("d"),
+          fullPath: `${dir.replace(/\/$/, "")}/${name}`,
+        };
+      })
+      .filter((e) => e.name && e.name !== "." && e.name !== "..");
+    return { serial: q.serial, dir, entries };
+  });
+
+  app.post("/internal/files/delete", async (req) => {
+    const body = req.body as { serial: string; remotePath: string };
+    const allowedPrefixes = ["/sdcard/Download/", "/sdcard/Pictures/TAKI/", "/data/local/tmp/taki/"];
+    if (!body.remotePath || !allowedPrefixes.some((p) => body.remotePath.startsWith(p))) {
+      throw new TakiError("VALIDATION_ERROR", "Chỉ được phép xóa tệp trong thư mục cho phép.");
+    }
+    const adbBin = await resolveAdbBin();
+    await execSafe(adbBin, ["-s", body.serial, "shell", "rm", "-f", body.remotePath], 5000);
+    return { ok: true, deleted: body.remotePath };
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };
