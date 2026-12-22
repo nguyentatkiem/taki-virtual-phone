@@ -339,18 +339,28 @@ export function App() {
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
   const [explorerDir, setExplorerDir] = useState<string>("/sdcard/Download");
   const [explorerEntries, setExplorerEntries] = useState<Array<{ name: string; size: string; isDir: boolean; fullPath: string }>>([]);
+  const [heroPrompt, setHeroPrompt] = useState<string>("");
 
-  // Phím tắt Cmd+K / Ctrl+K mở Thanh lệnh nhanh
+  // Phím tắt Cmd+K / Ctrl+K mở Spotlight Modal và Esc để đóng
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdBarOpen((v) => !v);
+      } else if (e.key === "Escape" && cmdBarOpen) {
+        setCmdBarOpen(false);
       }
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
-  }, []);
+  }, [cmdBarOpen]);
+
+  // Tự ẩn thông báo thành công sau 4.5 giây
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -913,8 +923,10 @@ export function App() {
         <div className="brand">
           <div className="brand-mark">T</div>
           <div>
-            <div className="brand-title">TAKI Virtual Phone</div>
-            <div className="brand-sub">Quản lý Android ảo • Bản 1.0</div>
+            <div className="brand-title">TAKI Studio</div>
+            <div className="brand-sub" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span className="live-dot" /> AI Android Control
+            </div>
           </div>
         </div>
         {NAV_GROUPS.map((group) => (
@@ -983,51 +995,168 @@ export function App() {
           </div>
         </div>
 
-        {errorMsg && (
-          <div className="alert err">
-            <span>{errorMsg}</span>
-            <button className="btn" onClick={refreshAll}>
-              Thử lại
-            </button>
+        {/* Floating Glass Toasts */}
+        {(errorMsg || notice) && (
+          <div className="toast-stack">
+            {errorMsg && (
+              <div className="toast-item err">
+                <span>{errorMsg}</span>
+                <button
+                  className="btn"
+                  style={{ minHeight: 30, padding: "2px 10px", fontSize: 12 }}
+                  onClick={() => setErrorMsg(null)}
+                >
+                  Đóng
+                </button>
+              </div>
+            )}
+            {notice && (
+              <div className="toast-item info">
+                <span>{notice}</span>
+                <button
+                  className="btn"
+                  style={{ minHeight: 30, padding: "2px 10px", fontSize: 12, background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,0.25)" }}
+                  onClick={() => setNotice(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         )}
-        {notice && <div className="alert info">{notice}</div>}
 
+        {/* Spotlight Modal Cmd+K giữa màn hình */}
         {cmdBarOpen && (
-          <div className="cmd-bar">
-            <strong style={{ whiteSpace: "nowrap" }}>⌘K Ra lệnh:</strong>
-            <input
-              className="input mono"
-              style={{ flex: 1, minWidth: 280 }}
-              value={cmdText}
-              onChange={(e) => setCmdText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void executeQuickCommandLine(cmdText);
-              }}
-              placeholder='url https://taki.vn --all | open vn.taki.sampleapp --all | wake --all | swipe up --all'
-            />
-            <button className="btn btn-primary" onClick={() => void executeQuickCommandLine(cmdText)}>
-              Thực thi
-            </button>
-            {["wake --all", "notify-open --all", "url https://taki.vn --all", "swipe up --all"].map((preset) => (
-              <button
-                key={preset}
-                className="btn"
-                style={{ minHeight: 36, padding: "4px 10px", fontSize: 12.5 }}
-                onClick={() => {
-                  setCmdText(preset);
-                  void executeQuickCommandLine(preset);
-                }}
-              >
-                {preset}
-              </button>
-            ))}
+          <div className="spotlight-backdrop" onClick={() => setCmdBarOpen(false)}>
+            <div className="spotlight-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="spotlight-header">
+                <Bot size={22} color="#2563eb" />
+                <input
+                  autoFocus
+                  className="spotlight-input mono"
+                  value={cmdText}
+                  onChange={(e) => setCmdText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      void executeQuickCommandLine(cmdText);
+                      setCmdBarOpen(false);
+                    }
+                  }}
+                  placeholder="Gõ lệnh nhanh (url https://taki.vn --all, wake --all, swipe up --all)..."
+                />
+                <span className="kbd-pill">ESC</span>
+              </div>
+              <div className="spotlight-body">
+                <div>
+                  <div className="control-group-title" style={{ marginBottom: 8 }}>Lệnh thực thi nhanh</div>
+                  <div className="row">
+                    {["wake --all", "notify-open --all", "url https://taki.vn --all", "swipe up --all", "stay-awake on --all", "settings"].map((preset) => (
+                      <button
+                        key={preset}
+                        className="btn"
+                        style={{ minHeight: 38, padding: "6px 12px", fontSize: 13 }}
+                        onClick={() => {
+                          setCmdText(preset);
+                          void executeQuickCommandLine(preset);
+                          setCmdBarOpen(false);
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="control-group-title" style={{ marginBottom: 8 }}>Chuyển nhanh màn hình</div>
+                  <div className="row">
+                    {ALL_NAV_ITEMS.map((item) => (
+                      <button
+                        key={item.id}
+                        className={`btn ${screen === item.id ? "btn-primary" : ""}`}
+                        style={{ minHeight: 38, padding: "6px 12px", fontSize: 13 }}
+                        onClick={() => {
+                          setScreen(item.id);
+                          setCmdBarOpen(false);
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
         {/* 02 TỔNG QUAN */}
         {screen === "overview" && (
-          <>
+          <div className="screen-animate">
+            <div className="ai-hero">
+              <div>
+                <h2 className="ai-hero-title">TAKI AI Control Studio</h2>
+                <p className="ai-hero-sub">
+                  Ra lệnh điều khiển đồng loạt nhiều điện thoại thật &amp; ảo bằng tiếng Việt hoặc lệnh nhanh — chỉ 1 chạm.
+                </p>
+              </div>
+              <div className="ai-hero-input-wrap">
+                <Bot size={20} color="#93c5fd" />
+                <input
+                  className="ai-hero-input"
+                  value={heroPrompt}
+                  onChange={(e) => setHeroPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || !heroPrompt.trim()) return;
+                    const v = heroPrompt.trim();
+                    if (/^(url|open|clear|stop-app|swipe|text|wake|notify-|stay-awake|airplane|settings)\b/i.test(v)) {
+                      void executeQuickCommandLine(v);
+                      setHeroPrompt("");
+                    } else {
+                      setAiPrompt(v);
+                      setScreen("ai");
+                      void runWithFeedback(async () => {
+                        const res = await api.buildAiPlan(v);
+                        setAiProposal(res);
+                      }, "Trợ lý AI đã lập kế hoạch kiểm thử — vui lòng duyệt trước khi chạy");
+                    }
+                  }}
+                  placeholder='Thử gõ: "Trên TAKI-02, tăng bộ đếm lên 3" hoặc "url https://taki.vn --all"...'
+                />
+                <button
+                  className="btn btn-primary"
+                  style={{ minHeight: 38, padding: "6px 16px" }}
+                  onClick={() => {
+                    const v = heroPrompt.trim() || "Trên TAKI-02, mở ứng dụng thử, tăng bộ đếm lên 3 và báo cho tôi nếu mở lại mà mất số";
+                    if (/^(url|open|clear|stop-app|swipe|text|wake|notify-|stay-awake|airplane|settings)\b/i.test(v)) {
+                      void executeQuickCommandLine(v);
+                    } else {
+                      setAiPrompt(v);
+                      setScreen("ai");
+                      void runWithFeedback(async () => {
+                        const res = await api.buildAiPlan(v);
+                        setAiProposal(res);
+                      }, "Trợ lý AI đã lập kế hoạch — vui lòng duyệt trước khi chạy");
+                    }
+                  }}
+                >
+                  Chạy với AI
+                </button>
+              </div>
+              <div className="row">
+                <button className="ai-chip" onClick={() => setScreen("multicontrol")}>
+                  📱 Tường nhiều màn hình ({devices.length})
+                </button>
+                <button className="ai-chip" onClick={quickCreateFourPhones}>
+                  ⚡ Khởi tạo nhanh 4 máy
+                </button>
+                <button className="ai-chip" onClick={() => setCmdBarOpen(true)}>
+                  ⌘K Mở Spotlight Lệnh nhanh
+                </button>
+                <button className="ai-chip" onClick={() => setScreen("guide")}>
+                  📖 Hướng dẫn 4 bước
+                </button>
+              </div>
+            </div>
             <div className="card">
               <h3>Thao tác nhanh</h3>
               <div className="quick-bar">
@@ -1204,7 +1333,7 @@ export function App() {
                 </table>
               )}
             </div>
-          </>
+          </div>
         )}
 
         {/* 03 LƯỚI ĐIỆN THOẠI */}
