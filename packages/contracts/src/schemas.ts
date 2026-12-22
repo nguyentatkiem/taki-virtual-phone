@@ -29,14 +29,15 @@ export const ProviderKindSchema = z.enum([
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 
 export const DeviceSpecSchema = z.object({
+  profileId: z.string().max(64).optional(),
   systemImage: z.string().min(1).default("system-images;android-34;google_apis;arm64-v8a"),
   abi: z.enum(["arm64-v8a", "x86_64"]).default("arm64-v8a"),
-  width: z.number().int().min(320).max(2160).default(720),
+  width: z.number().int().min(320).max(3840).default(720),
   height: z.number().int().min(480).max(3840).default(1280),
   dpi: z.number().int().min(120).max(640).default(320),
   ramMb: z.number().int().min(1024).max(16384).default(4096),
   cpuCores: z.number().int().min(1).max(16).default(4),
-  diskGb: z.number().int().min(4).max(128).default(12),
+  diskGb: z.number().int().min(1).max(128).default(12),
 });
 export type DeviceSpec = z.infer<typeof DeviceSpecSchema>;
 

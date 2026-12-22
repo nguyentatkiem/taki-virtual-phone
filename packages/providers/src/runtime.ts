@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   TakiError,
+  getDeviceProfileById,
   type ProviderCapability,
   type ProviderContext,
   type RuntimeCreateInput,
@@ -71,6 +72,35 @@ export class AvdRuntimeProvider implements RuntimeProvider {
       ],
       Math.max(ctx.deadlineMs - Date.now(), 20000),
     );
+
+    // Ghi thông số phần cứng & màn hình chuẩn AVD config.ini theo hồ sơ QA đã chọn
+    const cfgPath = path.join(input.dataPath, "config.ini");
+    if (fs.existsSync(cfgPath)) {
+      const profile = input.spec.profileId ? getDeviceProfileById(input.spec.profileId) : undefined;
+      const lines = [
+        `hw.ramSize=${input.spec.ramMb}`,
+        `hw.cpu.ncore=${input.spec.cpuCores}`,
+        `hw.lcd.width=${input.spec.width}`,
+        `hw.lcd.height=${input.spec.height}`,
+        `hw.lcd.density=${input.spec.dpi}`,
+        `hw.gpu.enabled=yes`,
+        `hw.gpu.mode=host`,
+        `hw.keyboard=yes`,
+        `disk.dataPartition.size=${input.spec.diskGb * 1024}M`,
+      ];
+      if (profile?.foldable) {
+        lines.push(
+          `hw.sensor.hinge=yes`,
+          `hw.sensor.hinge.count=1`,
+          `hw.sensor.hinge.type=1`,
+          `hw.displayRegion.0.1.xOffset=0`,
+          `hw.displayRegion.0.1.yOffset=0`,
+          `hw.displayRegion.0.1.width=${profile.foldable.foldedWidth}`,
+          `hw.displayRegion.0.1.height=${profile.foldable.foldedHeight}`,
+        );
+      }
+      fs.appendFileSync(cfgPath, `\n${lines.join("\n")}\n`, "utf8");
+    }
 
     return {
       deviceId: ctx.deviceId,

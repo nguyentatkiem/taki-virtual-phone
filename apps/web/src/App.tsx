@@ -290,6 +290,11 @@ export function App() {
   const [logcatFilter, setLogcatFilter] = useState<string>("");
   const [logcatLines, setLogcatLines] = useState<string[]>([]);
   const [apkInspectInfo, setApkInspectInfo] = useState<{ fileName: string; sizeMb: number; sha256: string } | null>(null);
+  const [deviceProfiles, setDeviceProfiles] = useState<any[]>([]);
+  const [profileCatFilter, setProfileCatFilter] = useState<string>("");
+  const [selectedProfileId, setSelectedProfileId] = useState<string>("compact_qa_720p");
+  const [batchCreateCount, setBatchCreateCount] = useState<number>(1);
+  const [batchRandomProfiles, setBatchRandomProfiles] = useState<boolean>(false);
 
   // Mô phỏng môi trường QA chuẩn Android SDK + kéo thả APK hàng loạt
   const [qaGpsPreset, setQaGpsPreset] = useState<string>("21.0285,105.8542");
@@ -305,13 +310,12 @@ export function App() {
   const [wifiAddr, setWifiAddr] = useState<string>("192.168.1.50:5555");
   const [directKeyboardOn, setDirectKeyboardOn] = useState<boolean>(false);
   const [recordingMp4, setRecordingMp4] = useState<boolean>(false);
-  const [newDevPreset, setNewDevPreset] = useState<string>("compact");
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [env, devRes, profRes, probeRes, snapRes, jobRes, audRes, wkRes] = await Promise.all([
+      const [env, devRes, profRes, probeRes, snapRes, jobRes, audRes, wkRes, dpRes] = await Promise.all([
         api.getEnvironment(sdkOverride || undefined),
         api.listDevices(searchText || undefined, stateFilter || undefined),
         api.listNetworkProfiles(),
@@ -320,6 +324,7 @@ export function App() {
         api.listJobs(),
         api.listAudit("json"),
         api.listWorkers(),
+        api.listDeviceProfiles(),
       ]);
       setEnvReport(env);
       setDevices(devRes.items);
@@ -329,6 +334,7 @@ export function App() {
       setJobs(jobRes.items);
       setAuditLogs(audRes.items);
       setWorkers(wkRes.items);
+      setDeviceProfiles(dpRes.items);
       if (!selectedDeviceId && devRes.items.length > 0) {
         setSelectedDeviceId(devRes.items[0].id);
       }
@@ -1517,15 +1523,67 @@ export function App() {
                 </select>
               </label>
               <label className="field-label">
-                Bộ mẫu kích thước màn hình thiết bị (QA Form Factor)
-                <select className="select" value={newDevPreset} onChange={(e) => setNewDevPreset(e.target.value)}>
-                  <option value="compact">Compact QA (720×1280 • 320 dpi — nhẹ, chạy nhiều máy)</option>
-                  <option value="vertical">Ứng dụng dọc chuẩn (720×1600 • 320 dpi — TikTok/Shopee/Zalo)</option>
-                  <option value="pixel8">Pixel 8 (1080×2400 • 420 dpi)</option>
-                  <option value="s24">Galaxy S24 (1080×2340 • 420 dpi)</option>
-                  <option value="tablet">Android Tablet (1600×2560 • 320 dpi)</option>
+                27 hồ sơ phần cứng &amp; màn hình QA chuẩn Android AVD ({deviceProfiles.length} mẫu)
+                <div className="row" style={{ marginBottom: 6 }}>
+                  {[
+                    { id: "", label: "Tất cả (27)" },
+                    { id: "phone", label: "Phone (11)" },
+                    { id: "compact", label: "Compact (4)" },
+                    { id: "foldable", label: "Foldable (4)" },
+                    { id: "tablet", label: "Tablet (4)" },
+                    { id: "gaming", label: "Gaming & Dọc (4)" },
+                  ].map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`btn ${profileCatFilter === c.id ? "btn-primary" : ""}`}
+                      style={{ minHeight: 36, padding: "6px 12px", fontSize: 13 }}
+                      onClick={() => setProfileCatFilter(c.id)}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  className="select"
+                  value={selectedProfileId}
+                  onChange={(e) => {
+                    setSelectedProfileId(e.target.value);
+                    const found = deviceProfiles.find((p) => p.id === e.target.value);
+                    if (found) setNewDevRam(found.ramMb);
+                  }}
+                >
+                  {deviceProfiles
+                    .filter((p) => !profileCatFilter || p.category === profileCatFilter)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.manufacturer}) — {p.width}×{p.height} @ {p.dpi}dpi • {p.ramMb}MB RAM • {p.cpuCores} vCPU
+                        {p.foldable ? " [Foldable]" : ""}
+                      </option>
+                    ))}
                 </select>
               </label>
+              <div className="row">
+                <label className="field-label" style={{ width: 170 }}>
+                  Số lượng tạo (1–20)
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="input"
+                    value={batchCreateCount}
+                    onChange={(e) => setBatchCreateCount(Math.max(1, Math.min(20, Number(e.target.value))))}
+                  />
+                </label>
+                <label className="row" style={{ cursor: "pointer", marginTop: 22, fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={batchRandomProfiles}
+                    onChange={(e) => setBatchRandomProfiles(e.target.checked)}
+                  />
+                  Ngẫu nhiên hồ sơ cho từng máy khi tạo hàng loạt
+                </label>
+              </div>
               <label className="field-label">
                 RAM (MB) — Dự kiến dung lượng đĩa: 12 GB độc lập
                 <input
@@ -1554,28 +1612,45 @@ export function App() {
                   className="btn btn-lg btn-primary"
                   onClick={() =>
                     runWithFeedback(
-                      () => {
-                        const presetMap: Record<string, { width: number; height: number; dpi: number }> = {
-                          compact: { width: 720, height: 1280, dpi: 320 },
-                          vertical: { width: 720, height: 1600, dpi: 320 },
-                          pixel8: { width: 1080, height: 2400, dpi: 420 },
-                          s24: { width: 1080, height: 2340, dpi: 420 },
-                          tablet: { width: 1600, height: 2560, dpi: 320 },
-                        };
-                        const dims = presetMap[newDevPreset] || presetMap.compact;
-                        return api.createDevice({
+                      async () => {
+                        if (batchCreateCount > 1) {
+                          await api.batchCreateDevices({
+                            prefix: newDevName,
+                            count: batchCreateCount,
+                            provider: newDevProvider,
+                            profileId: selectedProfileId,
+                            randomProfiles: batchRandomProfiles,
+                            category: profileCatFilter || undefined,
+                            systemImage: newDevImage,
+                            networkProfileId: newDevProfile || undefined,
+                          });
+                          return;
+                        }
+                        const picked = deviceProfiles.find((p) => p.id === selectedProfileId);
+                        await api.createDevice({
                           id: newDevId,
                           name: newDevName,
                           provider: newDevProvider,
                           networkProfileId: newDevProfile || undefined,
-                          spec: { systemImage: newDevImage, ramMb: newDevRam, ...dims },
+                          spec: {
+                            profileId: picked?.id || selectedProfileId,
+                            systemImage: newDevImage,
+                            width: picked?.width || 720,
+                            height: picked?.height || 1280,
+                            dpi: picked?.dpi || 320,
+                            ramMb: newDevRam,
+                            cpuCores: picked?.cpuCores || 4,
+                            diskGb: picked?.diskGb || 8,
+                          },
                         });
                       },
-                      `Đã tạo thiết bị ${newDevName} (${newDevId})`,
+                      batchCreateCount > 1
+                        ? `Đã tạo hàng loạt ${batchCreateCount} máy (${newDevName}-01 → ${String(batchCreateCount).padStart(2, "0")})`
+                        : `Đã tạo thiết bị ${newDevName} (${newDevId})`,
                     )
                   }
                 >
-                  <PlusCircle size={20} /> Tạo điện thoại ảo ngay
+                  <PlusCircle size={20} /> {batchCreateCount > 1 ? `Tạo hàng loạt ${batchCreateCount} máy` : "Tạo điện thoại ảo ngay"}
                 </button>
                 <button className="btn btn-lg btn-success" onClick={quickCreatePair}>
                   <Zap size={20} /> Tạo nhanh cả 2 máy TAKI-01 & TAKI-02

@@ -12,11 +12,15 @@ import {
   CreateNetworkProfileRequestSchema,
   CreateRunRequestSchema,
   CreateSnapshotRequestSchema,
+  DEVICE_PROFILES_27,
   DeviceActionSchema,
   RestoreSnapshotRequestSchema,
   TakiError,
   TouchInputRequestSchema,
   WorkerRegistrationSchema,
+  getDeviceProfileById,
+  pickRandomDeviceProfile,
+  type DeviceProfileCategory,
   type NetworkProbeResult,
 } from "@taki/contracts";
 import {
@@ -140,6 +144,84 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
   app.get("/v1/environment", async (req) => {
     const q = req.query as { sdkPath?: string };
     return probeEnvironment(q.sdkPath);
+  });
+
+  // --- 27 HỒ SƠ CẤU HÌNH QA CHUẨN AVD ---
+  app.get("/v1/device-profiles", async (req) => {
+    const q = req.query as { category?: DeviceProfileCategory };
+    const items = q.category
+      ? DEVICE_PROFILES_27.filter((p) => p.category === q.category)
+      : DEVICE_PROFILES_27;
+    return { total: items.length, items };
+  });
+
+  // --- TẠO HÀNG LOẠT 1–20 MÁY KÈM TÙY CHỌN NGẪU NHIÊN HỒ SƠ ---
+  app.post("/v1/devices/batch-create", async (req, reply) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const body = (req.body as {
+      prefix?: string;
+      count?: number;
+      provider?: "mac-avd" | "usb-real" | "linux-avd" | "linux-docker-android" | "linux-redroid";
+      profileId?: string;
+      randomProfiles?: boolean;
+      category?: DeviceProfileCategory;
+      systemImage?: string;
+      networkProfileId?: string;
+    }) ?? {};
+
+    const count = Math.max(1, Math.min(20, Math.round(body.count ?? 1)));
+    const prefix = (body.prefix || "TAKI").trim();
+    const provider = body.provider || "mac-avd";
+    const systemImage = body.systemImage || "system-images;android-34;google_apis;arm64-v8a";
+
+    const created = [];
+    for (let i = 1; i <= count; i += 1) {
+      const profile = body.randomProfiles
+        ? pickRandomDeviceProfile(body.category)
+        : (body.profileId ? getDeviceProfileById(body.profileId) : undefined) ?? DEVICE_PROFILES_27[0];
+
+      const num = String(i).padStart(2, "0");
+      const devId = `dev_${crypto.randomBytes(4).toString("hex")}`;
+      const device = store.createDevice(
+        {
+          id: devId,
+          name: `${prefix}-${num}`,
+          provider,
+          runtimeName: `${prefix.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${num}_${crypto.randomBytes(2).toString("hex")}`,
+          networkProfileId: body.networkProfileId || undefined,
+          spec: {
+            profileId: profile.id,
+            systemImage,
+            abi: "arm64-v8a",
+            width: profile.width,
+            height: profile.height,
+            dpi: profile.dpi,
+            ramMb: profile.ramMb,
+            cpuCores: profile.cpuCores,
+            diskGb: profile.diskGb,
+          },
+        },
+        path.join(dataRoot, "devices"),
+      );
+      created.push({ device, profileId: profile.id, profileName: profile.name });
+    }
+
+    store.writeAudit({
+      actor: getActor(req),
+      action: "device.batch_create",
+      target: prefix,
+      outcome: "ok",
+      requestId,
+      details: { count: created.length, randomProfiles: Boolean(body.randomProfiles) },
+    });
+    events.emit({
+      type: "device.batch_created",
+      requestId,
+      payload: { count: created.length },
+    });
+
+    return reply.status(201).send({ count: created.length, items: created });
   });
 
   // --- WEBSOCKET EVENTS ---

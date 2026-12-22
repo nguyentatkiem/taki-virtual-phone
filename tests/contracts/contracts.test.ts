@@ -3,10 +3,12 @@ import {
   AutomationPlanSchema,
   CreateDeviceRequestSchema,
   CreateNetworkProfileRequestSchema,
+  DEVICE_PROFILES_27,
   SAMPLE_AUTOMATION_PLAN_B,
   SAMPLE_DEVICES,
   SAMPLE_NETWORK_PROFILES,
   TakiError,
+  getDeviceProfileById,
 } from "@taki/contracts";
 import {
   buildVietnameseAutomationPlan,
@@ -102,5 +104,13 @@ describe("Kiểm thử hợp đồng (@taki/contracts & @taki/providers)", () =>
     expect(new TakiError("STALE_REVISION", "cũ").statusCode).toBe(409);
     expect(new TakiError("VALIDATION_ERROR", "sai").statusCode).toBe(422);
     expect(new TakiError("WORKER_UNAVAILABLE", "bận").statusCode).toBe(503);
+  });
+
+  it("cung cấp đủ 27 hồ sơ QA chuẩn AVD trải đủ 5 nhóm (Phone, Compact, Foldable, Tablet, Gaming)", () => {
+    expect(DEVICE_PROFILES_27.length).toBe(27);
+    const categories = new Set(DEVICE_PROFILES_27.map((p) => p.category));
+    expect(categories).toEqual(new Set(["phone", "compact", "foldable", "tablet", "gaming"]));
+    expect(getDeviceProfileById("pixel_9_pro_fold")?.foldable).toBeDefined();
+    expect(getDeviceProfileById("vertical_app_720x1600")?.height).toBe(1600);
   });
 });

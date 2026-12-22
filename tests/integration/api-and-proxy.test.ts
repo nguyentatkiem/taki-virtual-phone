@@ -270,5 +270,19 @@ describe("Kiểm thử tích hợp Control Plane + 2 Proxy thật + Bằng chứ
     });
     expect(failStart.statusCode).toBe(503);
     expect(ctx.store.getDevice("dev_b")?.lastError).toContain("không trực tuyến");
+
+    // Kiểm tra API 27 hồ sơ & tạo hàng loạt 3 máy ngẫu nhiên hồ sơ
+    const profRes = await ctx.app.inject({ method: "GET", url: "/v1/device-profiles" });
+    expect(profRes.statusCode).toBe(200);
+    expect(profRes.json().total).toBe(27);
+
+    const batchRes = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/devices/batch-create",
+      payload: { prefix: "QA-Lab", count: 3, randomProfiles: true },
+    });
+    expect(batchRes.statusCode).toBe(201);
+    expect(batchRes.json().count).toBe(3);
+    expect(batchRes.json().items[0].device.name).toBe("QA-Lab-01");
   });
 });

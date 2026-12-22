@@ -200,4 +200,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ apkPath }),
     }),
+  listDeviceProfiles: (category?: string) =>
+    request<{ total: number; items: any[] }>(
+      `/device-profiles${category ? `?category=${encodeURIComponent(category)}` : ""}`,
+    ),
+  batchCreateDevices: (body: {
+    prefix: string;
+    count: number;
+    provider: string;
+    profileId?: string;
+    randomProfiles?: boolean;
+    category?: string;
+    systemImage?: string;
+    networkProfileId?: string;
+  }) => request<{ count: number; items: any[] }>("/devices/batch-create", { method: "POST", body: JSON.stringify(body) }),
 };

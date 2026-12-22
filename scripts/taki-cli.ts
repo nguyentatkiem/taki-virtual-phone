@@ -60,7 +60,8 @@ if (!cmd || cmd === "help" || cmd === "--help") {
   console.log(`TAKI Virtual Phone CLI (Control Plane: ${BASE_URL})
 Lệnh hỗ trợ:
   pnpm taki list
-  pnpm taki create --name <tên> [--count <1..20>] [--provider mac-avd]
+  pnpm taki profiles [--category phone|compact|foldable|tablet|gaming]
+  pnpm taki create --name <tên> [--count <1..20>] [--profile <id>] [--random-profiles] [--provider mac-avd]
   pnpm taki clone <deviceId> [--count <1..20>] [--prefix <tiền tố>] [--with-data]
   pnpm taki start <deviceId>
   pnpm taki stop <deviceId>
@@ -77,11 +78,25 @@ try {
       res.items.map((d: any) => ({
         id: d.id,
         name: d.name,
+        profile: d.spec?.profileId || "-",
         provider: d.provider,
         state: d.state,
         serial: d.serial || "-",
         proxy: d.networkProfileId || "direct",
         lastError: d.lastError || "-",
+      })),
+    );
+  } else if (cmd === "profiles") {
+    const qs = typeof flags.category === "string" ? `?category=${encodeURIComponent(flags.category)}` : "";
+    const res = await apiCall(`/device-profiles${qs}`);
+    console.table(
+      res.items.map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        category: p.category,
+        screen: `${p.width}x${p.height}@${p.dpi}`,
+        ramMb: p.ramMb,
+        cpu: p.cpuCores,
       })),
     );
   } else if (cmd === "env") {
@@ -91,10 +106,15 @@ try {
     const baseName = String(flags.name || "TAKI-Phone");
     const count = Math.max(1, Math.min(20, Number(flags.count || 1)));
     const provider = String(flags.provider || "mac-avd");
-    for (let i = 1; i <= count; i += 1) {
-      const name = count === 1 ? baseName : `${baseName}-${String(i).padStart(2, "0")}`;
-      const res = await apiCall("/devices", "POST", { name, provider });
-      console.log(`Đã tạo: ${res.device.name} (${res.device.id})`);
+    const res = await apiCall("/devices/batch-create", "POST", {
+      prefix: baseName,
+      count,
+      provider,
+      profileId: typeof flags.profile === "string" ? flags.profile : undefined,
+      randomProfiles: Boolean(flags["random-profiles"]),
+    });
+    for (const item of res.items) {
+      console.log(`Đã tạo: ${item.device.name} (${item.device.id}) — hồ sơ ${item.profileName}`);
     }
   } else if (cmd === "clone") {
     const deviceId = positional[0];
