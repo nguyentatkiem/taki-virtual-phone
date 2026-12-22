@@ -530,6 +530,47 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
     return reply;
   });
 
+  // Luồng khung hình nhị phân qua WebSocket cho Canvas GPU (đo FPS trực tiếp, không tạo lại kết nối HTTP)
+  app.get("/v1/devices/:id/ws-video", { websocket: true }, (socket, req) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { fps?: string };
+    const fps = Math.max(1, Math.min(10, Number(q.fps || 5)));
+    const intervalMs = Math.round(1000 / fps);
+    let closed = false;
+
+    socket.on("close", () => {
+      closed = true;
+    });
+    socket.on("error", () => {
+      closed = true;
+    });
+
+    const pump = async () => {
+      while (!closed && socket.readyState === 1) {
+        const t0 = Date.now();
+        try {
+          const device = store.getDevice(id);
+          const worker = device ? store.getWorker(device.workerId) : null;
+          if (device?.serial && worker && worker.status === "online") {
+            const res = await fetch(
+              `${worker.baseUrl.replace(/\/$/, "")}/internal/display/frame?serial=${encodeURIComponent(device.serial)}`,
+              { headers: { "x-worker-token": process.env.TAKI_WORKER_TOKEN || "local-dev-worker-token" } },
+            );
+            if (res.ok && !closed && socket.readyState === 1) {
+              const buf = Buffer.from(await res.arrayBuffer());
+              socket.send(buf);
+            }
+          }
+        } catch {
+          // Bỏ qua khung lỗi tạm thời
+        }
+        const wait = Math.max(30, intervalMs - (Date.now() - t0));
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    };
+    void pump();
+  });
+
   app.post("/v1/devices/:id/actions", async (req, reply) => {
     requireWriteRole(req);
     const requestId = getRequestId(req);
@@ -1958,6 +1999,26 @@ export async function buildControlServer(opts: ControlServerOptions = {}): Promi
     );
     if (!res) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
     return res;
+  });
+
+  // --- NẠP ẢNH QR / ẢNH MẪU VÀO CAMERA ẢO ---
+  app.post("/v1/devices/:id/camera-poster", async (req) => {
+    requireWriteRole(req);
+    const requestId = getRequestId(req);
+    const { id } = req.params as { id: string };
+    const body = (req.body as { fileName?: string; dataBase64?: string; target?: "wall" | "table" }) ?? {};
+    if (!body.dataBase64) throw new TakiError("VALIDATION_ERROR", "Thiếu dữ liệu ảnh nạp cho camera ảo.");
+    const device = store.getDevice(id);
+    if (!device) throw new TakiError("NOT_FOUND", `Không tìm thấy thiết bị ${id}`);
+    if (!device.serial) throw new TakiError("WORKER_UNAVAILABLE", `Thiết bị ${device.name} chưa chạy.`);
+    const workerRes = await callWorker<{ ok: boolean; mode: string }>(
+      device.workerId,
+      "/internal/camera/poster",
+      { serial: device.serial, fileName: body.fileName || "qr.png", dataBase64: body.dataBase64, target: body.target },
+      requestId,
+    );
+    if (!workerRes) throw new TakiError("WORKER_UNAVAILABLE", `Worker '${device.workerId}' không trực tuyến.`);
+    return { ...workerRes, deviceId: id, requestId };
   });
 
   // --- XEM LOGCAT TRỰC TIẾP CÓ LỌC ---

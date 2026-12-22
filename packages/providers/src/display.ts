@@ -145,6 +145,12 @@ export class ScrcpyDisplayProvider implements DisplayProvider {
       return { accepted: true, latencyMs: Math.round(performance.now() - started) };
     }
 
+    if (input.kind === "pinch_in" || input.kind === "pinch_out") {
+      const keyCode = input.kind === "pinch_out" ? "KEYCODE_ZOOM_IN" : "KEYCODE_ZOOM_OUT";
+      await execSafe(adbBin, ["-s", serial, "shell", "input", "keyevent", keyCode], 5000);
+      return { accepted: true, latencyMs: Math.round(performance.now() - started) };
+    }
+
     throw new TakiError("VALIDATION_ERROR", "Thiếu tham số tọa độ hoặc nội dung cho thao tác điều khiển.");
   }
 

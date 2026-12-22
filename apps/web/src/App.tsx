@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -130,10 +130,9 @@ function StatusBadge({ state }: { state: string }) {
 }
 
 /**
- * Component hiển thị khung hình Android thật:
- * - Chế độ "stream" (mặc định): dùng luồng liên tục multipart/x-mixed-replace trực tiếp vào <img>,
- *   không cần timer JS và không nhấp nháy.
- * - Chế độ "poll": preload 2 lớp tiết kiệm tài nguyên (tự tạm dừng khi ẩn tab theo Mục 06).
+ * Component hiển thị khung hình Android thật tốc độ cao:
+ * - Ưu tiên luồng nhị phân WebSocket (/v1/devices/:id/ws-video) vẽ trực tiếp lên GPU <canvas> (createImageBitmap),
+ *   kèm tự động dự phòng sang luồng multipart/x-mixed-replace nếu WebSocket ngắt.
  */
 function LivePhoneFeed({
   deviceId,
@@ -148,67 +147,79 @@ function LivePhoneFeed({
   refreshTrigger?: number;
   useStream?: boolean;
 }) {
-  const [visibleSrc, setVisibleSrc] = useState<string | null>(null);
-  const [streamFailed, setStreamFailed] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [wsAlive, setWsAlive] = useState(false);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
 
   useEffect(() => {
-    setStreamFailed(false);
-  }, [deviceId, active, useStream]);
-
-  useEffect(() => {
-    if (!active || (useStream && !streamFailed)) {
-      if (!active) setVisibleSrc(null);
+    setFallbackFailed(false);
+    if (!active || !useStream) {
+      setWsAlive(false);
       return;
     }
-    let cancelled = false;
-    let inFlight = false;
+    const fps = intervalMs <= 260 ? 6 : intervalMs <= 500 ? 4 : 2;
+    const wsBase = api.baseUrl.replace(/^http/, "ws");
+    let ws: WebSocket | null = null;
+    let closed = false;
 
-    const fetchNext = () => {
-      if (cancelled || inFlight || document.visibilityState !== "visible") return;
-      inFlight = true;
-      const nextUrl = `${api.baseUrl}/devices/${deviceId}/frame?t=${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const loader = new Image();
-      loader.onload = () => {
-        if (!cancelled) setVisibleSrc(nextUrl);
-        inFlight = false;
+    try {
+      ws = new WebSocket(`${wsBase}/devices/${deviceId}/ws-video?fps=${fps}`);
+      ws.binaryType = "blob";
+      ws.onopen = () => {
+        if (!closed) setWsAlive(true);
       };
-      loader.onerror = () => {
-        inFlight = false;
+      ws.onclose = () => {
+        if (!closed) setWsAlive(false);
       };
-      loader.src = nextUrl;
-    };
+      ws.onerror = () => {
+        if (!closed) setWsAlive(false);
+      };
+      ws.onmessage = async (ev) => {
+        if (closed || document.visibilityState !== "visible") return;
+        const canvas = canvasRef.current;
+        if (!canvas || !(ev.data instanceof Blob)) return;
+        try {
+          const bmp = await createImageBitmap(ev.data);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          const ctx = canvas.getContext("2d");
+          ctx?.drawImage(bmp, 0, 0);
+          bmp.close();
+        } catch {
+          // Bỏ qua khung hỏng
+        }
+      };
+    } catch {
+      setWsAlive(false);
+    }
 
-    fetchNext();
-    const timer = window.setInterval(fetchNext, intervalMs);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      closed = true;
+      ws?.close();
     };
-  }, [active, deviceId, intervalMs, refreshTrigger, useStream, streamFailed]);
+  }, [active, deviceId, intervalMs, refreshTrigger, useStream]);
 
   if (!active) return null;
 
-  if (useStream && !streamFailed) {
-    const fps = intervalMs <= 260 ? 5 : intervalMs <= 500 ? 3 : 2;
-    return (
+  if (wsAlive) {
+    return <canvas ref={canvasRef} className="live-screen-img" />;
+  }
+
+  if (fallbackFailed) return null;
+  const fps = intervalMs <= 260 ? 5 : intervalMs <= 500 ? 3 : 2;
+  return (
+    <>
+      <canvas ref={canvasRef} className="live-screen-img" style={{ display: "none" }} />
       <img
         className="live-screen-img"
         src={`${api.baseUrl}/devices/${deviceId}/stream?fps=${fps}`}
         alt={`Luồng trực tiếp ${deviceId}`}
         draggable={false}
-        onError={() => setStreamFailed(true)}
+        onError={() => setFallbackFailed(true)}
       />
-    );
-  }
-
-  if (!visibleSrc) return null;
-  return (
-    <img
-      className="live-screen-img"
-      src={visibleSrc}
-      alt={`Màn hình trực tiếp ${deviceId}`}
-      draggable={false}
-    />
+    </>
   );
 }
 
@@ -298,6 +309,7 @@ export function App() {
   const [newDevVmHeap, setNewDevVmHeap] = useState<number>(384);
   const [newDevRefreshHz, setNewDevRefreshHz] = useState<number>(60);
   const [newDevVulkan, setNewDevVulkan] = useState<boolean>(false);
+  const [newDevAudio, setNewDevAudio] = useState<boolean>(true);
 
   // Theme (Light / Graphite Dark), Language (VI / EN), Deep Inspector, AVD Storage, Update & License
   const [theme, setTheme] = useState<"light" | "dark">(
@@ -642,7 +654,7 @@ export function App() {
 
   async function broadcastMultiInput(
     payload: {
-      kind: "tap" | "swipe" | "key" | "text";
+      kind: "tap" | "swipe" | "key" | "text" | "pinch_in" | "pinch_out";
       x?: number;
       y?: number;
       endX?: number;
@@ -1474,6 +1486,18 @@ export function App() {
                   >
                     ⬇ Vuốt xuống
                   </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() => broadcastMultiInput({ kind: "pinch_out" })}
+                  >
+                    🔍+ Phóng to
+                  </button>
+                  <button
+                    className="btn btn-lg"
+                    onClick={() => broadcastMultiInput({ kind: "pinch_in" })}
+                  >
+                    🔍- Thu nhỏ
+                  </button>
                 </div>
 
                 <div className="row" style={{ flex: 1, minWidth: 320, justifyContent: "flex-end" }}>
@@ -1677,6 +1701,10 @@ export function App() {
                       }}
                       onWheel={(e) => {
                         e.preventDefault();
+                        if (e.ctrlKey || e.metaKey) {
+                          void broadcastMultiInput({ kind: e.deltaY < 0 ? "pinch_out" : "pinch_in" }, d.id);
+                          return;
+                        }
                         const scrollDown = e.deltaY > 0;
                         void broadcastMultiInput(
                           {
@@ -1871,6 +1899,10 @@ export function App() {
                   <input type="checkbox" checked={newDevVulkan} onChange={(e) => setNewDevVulkan(e.target.checked)} />
                   Bật Vulkan (tắt mặc định để tương thích tốt hơn)
                 </label>
+                <label className="row" style={{ cursor: "pointer", marginTop: 22, fontWeight: 600 }}>
+                  <input type="checkbox" checked={newDevAudio} onChange={(e) => setNewDevAudio(e.target.checked)} />
+                  Bật Âm thanh &amp; Micro (Audio/Mic)
+                </label>
               </div>
               <label className="field-label">
                 Hồ sơ Proxy (tùy chọn)
@@ -1921,6 +1953,7 @@ export function App() {
                             vmHeapMb: newDevVmHeap,
                             refreshRateHz: newDevRefreshHz,
                             vulkanEnabled: newDevVulkan,
+                            enableAudio: newDevAudio,
                             cpuCores: picked?.cpuCores || 4,
                             diskGb: picked?.diskGb || 8,
                           },
@@ -2441,6 +2474,33 @@ export function App() {
                       >
                         🌐 Mở URL
                       </button>
+                      <button
+                        className="btn"
+                        onClick={() => document.getElementById("taki-camera-poster-input")?.click()}
+                      >
+                        📷 Nạp ảnh QR vào Camera ảo
+                      </button>
+                      <input
+                        id="taki-camera-poster-input"
+                        type="file"
+                        accept="image/*"
+                        style={{ display: "none" }}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file || !selectedDevice) return;
+                          const ab = await file.arrayBuffer();
+                          const bytes = new Uint8Array(ab);
+                          let bin = "";
+                          for (let i = 0; i < bytes.length; i += 0x8000) {
+                            bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                          }
+                          await runWithFeedback(
+                            () => api.setCameraPoster(selectedDevice.id, file.name, btoa(bin), "wall").then(() => {}),
+                            `Đã nạp '${file.name}' vào Camera ảo của ${selectedDevice.name}`,
+                          );
+                          e.target.value = "";
+                        }}
+                      />
                     </div>
                     <div className="row" style={{ marginTop: 4 }}>
                       <button

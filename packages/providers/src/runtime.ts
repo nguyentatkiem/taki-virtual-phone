@@ -135,7 +135,8 @@ export class AvdRuntimeProvider implements RuntimeProvider {
       "-cores",
       String(input.spec.cpuCores),
     ];
-    if (process.env.TAKI_ENABLE_AUDIO !== "true") {
+    const audioOn = input.spec.enableAudio === true || process.env.TAKI_ENABLE_AUDIO === "true";
+    if (!audioOn) {
       args.push("-no-audio");
     }
     // Tắt Vulkan mặc định để tăng tương thích ứng dụng trên GPU ảo (có thể bật lại theo từng máy)

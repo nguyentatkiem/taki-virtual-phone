@@ -39,6 +39,7 @@ export const DeviceSpecSchema = z.object({
   vmHeapMb: z.number().int().min(128).max(1024).optional(),
   refreshRateHz: z.number().int().min(30).max(120).optional(),
   vulkanEnabled: z.boolean().optional(),
+  enableAudio: z.boolean().optional(),
   cpuCores: z.number().int().min(1).max(16).default(4),
   diskGb: z.number().int().min(1).max(128).default(12),
 });
@@ -187,7 +188,7 @@ export const TouchInputRequestSchema = z.object({
   leaseToken: z.string().min(1),
   generation: z.number().int().nonnegative(),
   frameVersion: z.number().int().nonnegative().default(0),
-  kind: z.enum(["tap", "swipe", "key", "text"]),
+  kind: z.enum(["tap", "swipe", "key", "text", "pinch_in", "pinch_out"]),
   x: z.number().min(0).max(1).optional(),
   y: z.number().min(0).max(1).optional(),
   endX: z.number().min(0).max(1).optional(),

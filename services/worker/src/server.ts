@@ -866,6 +866,32 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     return { ok: true, deleted: body.remotePath };
   });
 
+  // --- NẠP ẢNH QR / ẢNH MẪU VÀO CAMERA ẢO (VIRTUALSCENE POSTER) ---
+  app.post("/internal/camera/poster", async (req) => {
+    const body = req.body as { serial: string; fileName: string; dataBase64: string; target?: "wall" | "table" };
+    if (!body.serial || !body.dataBase64) {
+      throw new TakiError("VALIDATION_ERROR", "Thiếu serial hoặc dữ liệu ảnh nạp cho camera ảo.");
+    }
+    const safeName = (body.fileName || "qr-poster.png").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const posterDir = path.join(os.tmpdir(), "taki-camera-posters");
+    fs.mkdirSync(posterDir, { recursive: true });
+    const posterPath = path.join(posterDir, `${body.serial}-${safeName}`);
+    fs.writeFileSync(posterPath, Buffer.from(body.dataBase64, "base64"));
+
+    const adbBin = await resolveAdbBin();
+    const target = body.target === "table" ? "table" : "wall";
+    try {
+      await execSafe(adbBin, ["-s", body.serial, "emu", "virtualscene-poster", target, posterPath], 6000);
+      return { ok: true, mode: "virtualscene-poster", target, posterPath };
+    } catch {
+      // Dự phòng cho máy Android thật USB: đẩy vào thư mục ảnh Camera để mở test
+      const remotePath = `/sdcard/Pictures/TAKI-Camera/${safeName}`;
+      await execSafe(adbBin, ["-s", body.serial, "shell", "mkdir", "-p", "/sdcard/Pictures/TAKI-Camera"], 4000);
+      await execSafe(adbBin, ["-s", body.serial, "push", posterPath, remotePath], 15000);
+      return { ok: true, mode: "gallery-fallback", remotePath };
+    }
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };

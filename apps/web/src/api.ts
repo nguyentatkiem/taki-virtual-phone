@@ -253,4 +253,9 @@ export const api = {
       `/devices/${deviceId}/files?remotePath=${encodeURIComponent(remotePath)}`,
       { method: "DELETE" },
     ),
+  setCameraPoster: (deviceId: string, fileName: string, dataBase64: string, target: "wall" | "table" = "wall") =>
+    request<{ ok: boolean; mode: string }>(`/devices/${deviceId}/camera-poster`, {
+      method: "POST",
+      body: JSON.stringify({ fileName, dataBase64, target }),
+    }),
 };
