@@ -214,4 +214,22 @@ export const api = {
     systemImage?: string;
     networkProfileId?: string;
   }) => request<{ count: number; items: any[] }>("/devices/batch-create", { method: "POST", body: JSON.stringify(body) }),
+  getDeepDiagnostics: () => request<any>("/environment/diagnostics?format=json"),
+  installSdkPlan: (acceptGoogleLicense: boolean, includePlayStore = false) =>
+    request<any>("/environment/install-sdk", {
+      method: "POST",
+      body: JSON.stringify({ acceptGoogleLicense, includePlayStore }),
+    }),
+  getSettings: () => request<{ avdStorageDir: string }>("/settings"),
+  saveSettings: (avdStorageDir: string) =>
+    request<any>("/settings", { method: "PUT", body: JSON.stringify({ avdStorageDir }) }),
+  trimBloat: (deviceId: string) =>
+    request<{ ok: boolean; disabledCount: number; disabled: string[] }>(`/devices/${deviceId}/trim-bloat`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  checkUpdate: () => request<any>("/system/update-check"),
+  getLicense: () => request<any>("/system/license"),
+  activateLicense: (licenseKey: string) =>
+    request<any>("/system/license", { method: "POST", body: JSON.stringify({ licenseKey }) }),
 };

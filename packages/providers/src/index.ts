@@ -1,4 +1,5 @@
 export * from "./sdk.js";
+export * from "./inspector.js";
 export * from "./secrets.js";
 export * from "./runtime.js";
 export * from "./display.js";

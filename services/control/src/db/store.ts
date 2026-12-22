@@ -1078,4 +1078,32 @@ export class ControlStore {
       createdAt: String(r.created_at),
     }));
   }
+
+  // --- APP SETTINGS (AVD storage dir, license, update check) ---
+  public getSetting(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    return row ? row.value : null;
+  }
+
+  public setSetting(key: string, value: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_settings(key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(key, value, now);
+  }
+
+  public listSettings(): Record<string, string> {
+    const rows = this.db.prepare("SELECT key, value FROM app_settings").all() as Array<{
+      key: string;
+      value: string;
+    }>;
+    const out: Record<string, string> = {};
+    for (const r of rows) out[r.key] = r.value;
+    return out;
+  }
 }

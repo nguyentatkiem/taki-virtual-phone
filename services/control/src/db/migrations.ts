@@ -193,4 +193,15 @@ export const SQLITE_MIGRATIONS: Migration[] = [
       ALTER TABLE devices ADD COLUMN last_error TEXT;
     `,
   },
+  {
+    version: 4,
+    name: "004_app_settings",
+    sql: `
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

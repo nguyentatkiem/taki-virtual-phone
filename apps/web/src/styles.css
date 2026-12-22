@@ -21,6 +21,58 @@
   --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
 }
 
+[data-theme="dark"] {
+  --taki-blue: #3b82f6;
+  --taki-blue-dark: #93c5fd;
+  --taki-blue-soft: #1e293b;
+  --bg-page: #0b1120;
+  --bg-surface: #111827;
+  --border: #263248;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --ok: #4ade80;
+  --ok-bg: #14532d;
+  --warn: #fbbf24;
+  --warn-bg: #451a03;
+  --err: #f87171;
+  --err-bg: #450a0a;
+}
+
+[data-theme="dark"] .btn,
+[data-theme="dark"] .input,
+[data-theme="dark"] .select,
+[data-theme="dark"] .textarea,
+[data-theme="dark"] .device-card,
+[data-theme="dark"] .mini-phone-card,
+[data-theme="dark"] .multi-toolbar,
+[data-theme="dark"] .control-group {
+  background: #1e293b;
+  color: var(--text-main);
+  border-color: var(--border);
+}
+
+[data-theme="dark"] .table th {
+  background: #1e293b;
+}
+
+[data-theme="dark"] .btn-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+
+[data-theme="dark"] .btn-success {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #fff;
+}
+
+[data-theme="dark"] .btn-danger {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+
 * {
   box-sizing: border-box;
 }

@@ -295,6 +295,33 @@ export function App() {
   const [selectedProfileId, setSelectedProfileId] = useState<string>("compact_qa_720p");
   const [batchCreateCount, setBatchCreateCount] = useState<number>(1);
   const [batchRandomProfiles, setBatchRandomProfiles] = useState<boolean>(false);
+  const [newDevVmHeap, setNewDevVmHeap] = useState<number>(384);
+  const [newDevRefreshHz, setNewDevRefreshHz] = useState<number>(60);
+  const [newDevVulkan, setNewDevVulkan] = useState<boolean>(false);
+
+  // Theme (Light / Graphite Dark), Language (VI / EN), Deep Inspector, AVD Storage, Update & License
+  const [theme, setTheme] = useState<"light" | "dark">(
+    () => (localStorage.getItem("taki_theme") === "dark" ? "dark" : "light"),
+  );
+  const [lang, setLang] = useState<"vi" | "en">(
+    () => (localStorage.getItem("taki_lang") === "en" ? "en" : "vi"),
+  );
+  const [deepDiag, setDeepDiag] = useState<any>(null);
+  const [avdStorageDir, setAvdStorageDir] = useState<string>("");
+  const [acceptGoogleSdkLic, setAcceptGoogleSdkLic] = useState<boolean>(false);
+  const [sdkInstallResult, setSdkInstallResult] = useState<any>(null);
+  const [updateInfo, setUpdateInfo] = useState<any>(null);
+  const [licenseInfo, setLicenseInfo] = useState<any>(null);
+  const [licenseInput, setLicenseInput] = useState<string>("");
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("taki_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("taki_lang", lang);
+  }, [lang]);
 
   // Mô phỏng môi trường QA chuẩn Android SDK + kéo thả APK hàng loạt
   const [qaGpsPreset, setQaGpsPreset] = useState<string>("21.0285,105.8542");
@@ -315,7 +342,7 @@ export function App() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [env, devRes, profRes, probeRes, snapRes, jobRes, audRes, wkRes, dpRes] = await Promise.all([
+      const [env, devRes, profRes, probeRes, snapRes, jobRes, audRes, wkRes, dpRes, setRes, licRes] = await Promise.all([
         api.getEnvironment(sdkOverride || undefined),
         api.listDevices(searchText || undefined, stateFilter || undefined),
         api.listNetworkProfiles(),
@@ -325,6 +352,8 @@ export function App() {
         api.listAudit("json"),
         api.listWorkers(),
         api.listDeviceProfiles(),
+        api.getSettings(),
+        api.getLicense(),
       ]);
       setEnvReport(env);
       setDevices(devRes.items);
@@ -335,6 +364,8 @@ export function App() {
       setAuditLogs(audRes.items);
       setWorkers(wkRes.items);
       setDeviceProfiles(dpRes.items);
+      if (!avdStorageDir && setRes.avdStorageDir) setAvdStorageDir(setRes.avdStorageDir);
+      setLicenseInfo(licRes);
       if (!selectedDeviceId && devRes.items.length > 0) {
         setSelectedDeviceId(devRes.items[0].id);
       }
@@ -790,13 +821,27 @@ export function App() {
           <div className="row">
             <StatusBadge state={wsStatus === "connected" ? "online" : wsStatus === "resyncing" ? "DEGRADED" : "offline"} />
             <button
+              className="btn"
+              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+              title="Đổi giao diện Sáng / Tối"
+            >
+              {theme === "light" ? "🌙 Tối" : "☀️ Sáng"}
+            </button>
+            <button
+              className="btn"
+              onClick={() => setLang((l) => (l === "vi" ? "en" : "vi"))}
+              title="Chuyển ngôn ngữ VI / EN"
+            >
+              {lang === "vi" ? "VI" : "EN"}
+            </button>
+            <button
               className="btn btn-warn"
               onClick={() => runWithFeedback(() => api.reconcile(), "Đã đối soát tiến trình & phiên chạy thực")}
             >
-              <ShieldCheck size={17} /> Đối soát máy
+              <ShieldCheck size={17} /> {lang === "vi" ? "Đối soát máy" : "Reconcile"}
             </button>
             <button className="btn btn-primary" onClick={refreshAll} disabled={loading}>
-              <RefreshCw size={17} /> {loading ? "Đang tải..." : "Làm mới"}
+              <RefreshCw size={17} /> {loading ? (lang === "vi" ? "Đang tải..." : "Loading...") : lang === "vi" ? "Làm mới" : "Refresh"}
             </button>
           </div>
         </div>
@@ -1593,6 +1638,28 @@ export function App() {
                   onChange={(e) => setNewDevRam(Number(e.target.value))}
                 />
               </label>
+              <div className="row">
+                <label className="field-label" style={{ flex: 1 }}>
+                  VM Heap (MB)
+                  <select className="select" value={newDevVmHeap} onChange={(e) => setNewDevVmHeap(Number(e.target.value))}>
+                    <option value={256}>256 MB (nhẹ)</option>
+                    <option value={384}>384 MB (khuyên dùng)</option>
+                    <option value={512}>512 MB (app nặng)</option>
+                  </select>
+                </label>
+                <label className="field-label" style={{ flex: 1 }}>
+                  Tần số quét màn hình
+                  <select className="select" value={newDevRefreshHz} onChange={(e) => setNewDevRefreshHz(Number(e.target.value))}>
+                    <option value={60}>60 Hz (ổn định)</option>
+                    <option value={90}>90 Hz</option>
+                    <option value={120}>120 Hz</option>
+                  </select>
+                </label>
+                <label className="row" style={{ cursor: "pointer", marginTop: 22, fontWeight: 600 }}>
+                  <input type="checkbox" checked={newDevVulkan} onChange={(e) => setNewDevVulkan(e.target.checked)} />
+                  Bật Vulkan (tắt mặc định để tương thích tốt hơn)
+                </label>
+              </div>
               <label className="field-label">
                 Hồ sơ Proxy (tùy chọn)
                 <select className="select" value={newDevProfile} onChange={(e) => setNewDevProfile(e.target.value)}>
@@ -1639,6 +1706,9 @@ export function App() {
                             height: picked?.height || 1280,
                             dpi: picked?.dpi || 320,
                             ramMb: newDevRam,
+                            vmHeapMb: newDevVmHeap,
+                            refreshRateHz: newDevRefreshHz,
+                            vulkanEnabled: newDevVulkan,
                             cpuCores: picked?.cpuCores || 4,
                             diskGb: picked?.diskGb || 8,
                           },
@@ -2069,6 +2139,17 @@ export function App() {
                         }
                       >
                         ⚡ Tối ưu mượt 0.5×
+                      </button>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          runWithFeedback(
+                            () => api.trimBloat(selectedDevice.id).then(() => {}),
+                            `Đã dọn app rác hệ thống (giữ nguyên GMS/Play Store/Chrome/Gboard) trên ${selectedDevice.name}`,
+                          )
+                        }
+                      >
+                        🧹 Dọn app rác
                       </button>
                       <button
                         className="btn btn-warn"
@@ -2821,53 +2902,183 @@ export function App() {
 
         {/* 01 THIẾT LẬP */}
         {screen === "setup" && (
-          <div className="card">
-            <h3>Kiểm tra môi trường Android SDK & công cụ cục bộ</h3>
-            <div className="row" style={{ marginBottom: 16 }}>
-              <input
-                className="input"
-                style={{ maxWidth: 440 }}
-                placeholder="Đường dẫn ANDROID_HOME tùy chọn (vd: ~/Library/Android/sdk)"
-                value={sdkOverride}
-                onChange={(e) => setSdkOverride(e.target.value)}
-              />
-              <button className="btn btn-lg btn-primary" onClick={refreshAll}>
-                Quét lại môi trường
-              </button>
-            </div>
-            {envReport ? (
-              <>
-                <div className="row" style={{ marginBottom: 14 }}>
-                  <StatusBadge state={envReport.readyForMacAvd ? "READY" : "ERROR"} />
-                  <span className="muted">
-                    Hệ điều hành: {envReport.platform} ({envReport.arch}) • RAM: {envReport.totalMemoryGb} GB • Ổ trống:{" "}
-                    {envReport.freeDiskGb ?? "?"} GB
+          <div style={{ display: "grid", gap: 18 }}>
+            <div className="card">
+              <h3>Kiểm tra môi trường Android SDK, Deep Inspector &amp; BYO-SDK 1-chạm</h3>
+              <div className="row" style={{ marginBottom: 14 }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: 420 }}
+                  placeholder="Đường dẫn ANDROID_HOME tùy chọn (vd: ~/Library/Android/sdk)"
+                  value={sdkOverride}
+                  onChange={(e) => setSdkOverride(e.target.value)}
+                />
+                <button className="btn btn-lg btn-primary" onClick={refreshAll}>
+                  Quét lại môi trường
+                </button>
+                <button
+                  className="btn btn-lg btn-warn"
+                  onClick={() =>
+                    runWithFeedback(async () => {
+                      const diag = await api.getDeepDiagnostics();
+                      setDeepDiag(diag);
+                    }, "Đã chạy Deep Environment Inspector (~30 hạng mục)")
+                  }
+                >
+                  Chạy Deep Inspector
+                </button>
+                <a className="btn" href={`${api.baseUrl}/environment/diagnostics?format=html`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+                  Xuất HTML
+                </a>
+                <a className="btn" href={`${api.baseUrl}/environment/diagnostics?format=csv`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+                  Xuất CSV
+                </a>
+              </div>
+
+              <div className="row" style={{ marginBottom: 14, paddingTop: 10, borderTop: "1px dashed var(--border)" }}>
+                <strong>Thư mục lưu dữ liệu AVD (có thể chọn ổ SSD ngoài):</strong>
+                <input
+                  className="input mono"
+                  style={{ maxWidth: 400 }}
+                  value={avdStorageDir}
+                  onChange={(e) => setAvdStorageDir(e.target.value)}
+                />
+                <button
+                  className="btn btn-primary"
+                  onClick={() =>
+                    runWithFeedback(() => api.saveSettings(avdStorageDir), `Đã lưu thư mục AVD: ${avdStorageDir}`)
+                  }
+                >
+                  Lưu đường dẫn AVD
+                </button>
+              </div>
+
+              <div className="row" style={{ marginBottom: 14, paddingTop: 10, borderTop: "1px dashed var(--border)" }}>
+                <label className="row" style={{ cursor: "pointer", fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={acceptGoogleSdkLic}
+                    onChange={(e) => setAcceptGoogleSdkLic(e.target.checked)}
+                  />
+                  Tôi đồng ý điều khoản Android SDK của Google (BYO-SDK)
+                </label>
+                <button
+                  className="btn btn-success"
+                  disabled={!acceptGoogleSdkLic}
+                  onClick={() =>
+                    runWithFeedback(async () => {
+                      const res = await api.installSdkPlan(true, false);
+                      setSdkInstallResult(res);
+                    }, "Đã tạo kế hoạch cài đặt BYO-SDK")
+                  }
+                >
+                  Tạo lệnh cài SDK 1-chạm
+                </button>
+              </div>
+              {sdkInstallResult && (
+                <pre className="card mono" style={{ background: "#f8fafc", overflowX: "auto", marginBottom: 12 }}>
+                  {sdkInstallResult.alreadyReady
+                    ? "Máy chủ đã cài đủ Android SDK & ảnh ARM64!"
+                    : sdkInstallResult.recommendedCommands.join("\n")}
+                </pre>
+              )}
+
+              {deepDiag && (
+                <div className="alert info" style={{ marginBottom: 12 }}>
+                  <span>
+                    Deep Inspector ({deepDiag.summary.total} mục): <strong>{deepDiag.summary.pass} Đạt</strong> •{" "}
+                    <strong>{deepDiag.summary.warn} Cảnh báo</strong> • <strong>{deepDiag.summary.fail} Lỗi</strong>
                   </span>
                 </div>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Công cụ</th>
-                      <th>Trạng thái</th>
-                      <th>Đường dẫn / Phiên bản</th>
-                      <th>Hướng dẫn khắc phục</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {envReport.tools.map((t: any) => (
-                      <tr key={t.name}>
-                        <td className="mono">{t.name}</td>
-                        <td><StatusBadge state={t.found ? "ok" : "ERROR"} /></td>
-                        <td className="mono">{t.found ? `${t.path} (${t.version || "ok"})` : "Chưa cài"}</td>
-                        <td>{t.found ? "Đạt yêu cầu" : t.remediation}</td>
+              )}
+
+              {envReport ? (
+                <>
+                  <div className="row" style={{ marginBottom: 14 }}>
+                    <StatusBadge state={envReport.readyForMacAvd ? "READY" : "ERROR"} />
+                    <span className="muted">
+                      Hệ điều hành: {envReport.platform} ({envReport.arch}) • RAM: {envReport.totalMemoryGb} GB • Ổ trống:{" "}
+                      {envReport.freeDiskGb ?? "?"} GB
+                    </span>
+                  </div>
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Công cụ</th>
+                        <th>Trạng thái</th>
+                        <th>Đường dẫn / Phiên bản</th>
+                        <th>Hướng dẫn khắc phục</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            ) : (
-              <p className="muted">Đang quét môi trường...</p>
-            )}
+                    </thead>
+                    <tbody>
+                      {envReport.tools.map((t: any) => (
+                        <tr key={t.name}>
+                          <td className="mono">{t.name}</td>
+                          <td><StatusBadge state={t.found ? "ok" : "ERROR"} /></td>
+                          <td className="mono">{t.found ? `${t.path} (${t.version || "ok"})` : "Chưa cài"}</td>
+                          <td>{t.found ? "Đạt yêu cầu" : t.remediation}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              ) : (
+                <p className="muted">Đang quét môi trường...</p>
+              )}
+            </div>
+
+            <div className="grid-2">
+              <div className="card">
+                <h3>Kiểm tra cập nhật (xác minh SHA-256)</h3>
+                <button
+                  className="btn btn-primary"
+                  onClick={() =>
+                    runWithFeedback(async () => {
+                      const u = await api.checkUpdate();
+                      setUpdateInfo(u);
+                    }, "Đã kiểm tra phiên bản mới nhất")
+                  }
+                >
+                  Kiểm tra cập nhật ngay
+                </button>
+                {updateInfo && (
+                  <p className="muted mono" style={{ marginTop: 10 }}>
+                    Phiên bản hiện tại: {updateInfo.currentVersion} • Mới nhất: {updateInfo.latestVersion} •{" "}
+                    {updateInfo.upToDate ? "Đã là bản mới nhất (SHA-256 OK)" : "Có bản cập nhật mới"}
+                  </p>
+                )}
+              </div>
+
+              <div className="card">
+                <h3>Bản quyền theo máy (HWID + 72h offline grace)</h3>
+                {licenseInfo && (
+                  <p className="muted mono">
+                    HWID: <strong>{licenseInfo.hwid}</strong> • Gói: {licenseInfo.tier} •{" "}
+                    {licenseInfo.maskedKey ? `Key: ${licenseInfo.maskedKey}` : "Chưa kích hoạt key Pro"}
+                  </p>
+                )}
+                <div className="row">
+                  <input
+                    className="input mono"
+                    style={{ flex: 1 }}
+                    placeholder="TAKI-XXXX-XXXX-XXXX"
+                    value={licenseInput}
+                    onChange={(e) => setLicenseInput(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-success"
+                    onClick={() =>
+                      runWithFeedback(
+                        () => api.activateLicense(licenseInput).then(() => {}),
+                        "Đã kích hoạt bản quyền thành công (ân hạn offline 72 giờ)",
+                      )
+                    }
+                  >
+                    Kích hoạt
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

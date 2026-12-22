@@ -284,5 +284,43 @@ describe("Kiểm thử tích hợp Control Plane + 2 Proxy thật + Bằng chứ
     expect(batchRes.statusCode).toBe(201);
     expect(batchRes.json().count).toBe(3);
     expect(batchRes.json().items[0].device.name).toBe("QA-Lab-01");
+
+    // Deep Environment Inspector (JSON + HTML + CSV)
+    const diagJson = await ctx.app.inject({ method: "GET", url: "/v1/environment/diagnostics?format=json" });
+    expect(diagJson.statusCode).toBe(200);
+    expect(diagJson.json().summary.total).toBeGreaterThanOrEqual(20);
+    const diagHtml = await ctx.app.inject({ method: "GET", url: "/v1/environment/diagnostics?format=html" });
+    expect(diagHtml.statusCode).toBe(200);
+    expect(diagHtml.body).toContain("Deep Environment Inspector");
+
+    // BYO-SDK 1-chạm từ chối nếu chưa đồng ý điều khoản Google, chấp nhận khi đồng ý
+    const sdkDenied = await ctx.app.inject({ method: "POST", url: "/v1/environment/install-sdk", payload: {} });
+    expect(sdkDenied.statusCode).toBe(422);
+    const sdkOk = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/environment/install-sdk",
+      payload: { acceptGoogleLicense: true },
+    });
+    expect(sdkOk.statusCode).toBe(202);
+
+    // Cập nhật thư mục AVD, kiểm tra cập nhật & kích hoạt bản quyền HWID
+    const setRes = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/settings",
+      payload: { avdStorageDir: path.join(tmpDir, "custom-avd") },
+    });
+    expect(setRes.statusCode).toBe(200);
+
+    const updRes = await ctx.app.inject({ method: "GET", url: "/v1/system/update-check" });
+    expect(updRes.statusCode).toBe(200);
+    expect(updRes.json().sha256Verified).toBe(true);
+
+    const licRes = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/system/license",
+      payload: { licenseKey: "TAKI-AB12-CD34-EF56" },
+    });
+    expect(licRes.statusCode).toBe(200);
+    expect(licRes.json().offlineGraceHours).toBe(72);
   });
 });

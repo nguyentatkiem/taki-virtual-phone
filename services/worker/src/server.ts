@@ -701,6 +701,31 @@ export async function buildWorkerServer(opts: WorkerServerOptions = {}): Promise
     return { serial: q.serial, count: rows.length, lines: rows };
   });
 
+  // --- DỌN APP RÁC CÀI SẴN (GIỮ NGUYÊN PLAY STORE, GMS, CHROME, GBOARD) ---
+  app.post("/internal/device/trim-bloat", async (req) => {
+    const body = req.body as { serial: string };
+    const adbBin = await resolveAdbBin();
+    const safeToDisable = [
+      "com.google.android.apps.youtube.music",
+      "com.google.android.videos",
+      "com.google.android.apps.tachyon",
+      "com.google.android.apps.docs",
+      "com.google.android.apps.maps",
+      "com.google.android.keep",
+      "com.google.android.calendar",
+    ];
+    const disabled: string[] = [];
+    for (const pkg of safeToDisable) {
+      try {
+        const { stdout } = await execSafe(adbBin, ["-s", body.serial, "shell", "pm", "disable-user", "--user", "0", pkg], 4000);
+        if (/disabled/i.test(stdout)) disabled.push(pkg);
+      } catch {
+        // Gói không có trên ảnh hiện tại -> bỏ qua
+      }
+    }
+    return { ok: true, disabledCount: disabled.length, disabled };
+  });
+
   // --- CÀI APK TỪ DỮ LIỆU TẢI LÊN (KÉO-THẢ TỪ TRÌNH DUYỆT) ---
   app.post("/internal/apps/install-buffer", async (req) => {
     const body = req.body as { serial: string; fileName: string; dataBase64: string };

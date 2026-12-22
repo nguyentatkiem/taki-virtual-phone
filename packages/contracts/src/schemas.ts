@@ -36,6 +36,9 @@ export const DeviceSpecSchema = z.object({
   height: z.number().int().min(480).max(3840).default(1280),
   dpi: z.number().int().min(120).max(640).default(320),
   ramMb: z.number().int().min(1024).max(16384).default(4096),
+  vmHeapMb: z.number().int().min(128).max(1024).optional(),
+  refreshRateHz: z.number().int().min(30).max(120).optional(),
+  vulkanEnabled: z.boolean().optional(),
   cpuCores: z.number().int().min(1).max(16).default(4),
   diskGb: z.number().int().min(1).max(128).default(12),
 });

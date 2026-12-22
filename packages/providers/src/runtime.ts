@@ -79,10 +79,12 @@ export class AvdRuntimeProvider implements RuntimeProvider {
       const profile = input.spec.profileId ? getDeviceProfileById(input.spec.profileId) : undefined;
       const lines = [
         `hw.ramSize=${input.spec.ramMb}`,
+        `vm.heapSize=${input.spec.vmHeapMb ?? 384}`,
         `hw.cpu.ncore=${input.spec.cpuCores}`,
         `hw.lcd.width=${input.spec.width}`,
         `hw.lcd.height=${input.spec.height}`,
         `hw.lcd.density=${input.spec.dpi}`,
+        `hw.lcd.refreshRate=${input.spec.refreshRateHz ?? 60}`,
         `hw.gpu.enabled=yes`,
         `hw.gpu.mode=host`,
         `hw.keyboard=yes`,
@@ -135,6 +137,10 @@ export class AvdRuntimeProvider implements RuntimeProvider {
     ];
     if (process.env.TAKI_ENABLE_AUDIO !== "true") {
       args.push("-no-audio");
+    }
+    // Tắt Vulkan mặc định để tăng tương thích ứng dụng trên GPU ảo (có thể bật lại theo từng máy)
+    if (input.spec.vulkanEnabled === false) {
+      args.push("-feature", "-Vulkan");
     }
 
     if (input.proxyUrl) {
